@@ -1,0 +1,279 @@
+# NEC2 MCP Server — Integration Guide
+
+This document describes the `nec2-mcp-server` package for use in projects that consume it as an MCP tool provider. It covers what the server does, how to configure it, the tool API surface, and usage patterns for LLM-based orchestration.
+
+## What It Is
+
+A Model Context Protocol (MCP) server that wraps the NEC2 electromagnetic simulation engine. It lets any MCP-compatible client (LLM agents, chat interfaces, orchestrators) create wire antenna models, run frequency-domain simulations, and retrieve radiation pattern and impedance data — all through structured JSON tool calls.
+
+The server runs as a standalone process communicating over **stdio** (JSON-RPC). It requires no GUI, no configuration files, and no network access.
+
+## Installation
+
+The package is published as `nec2-mcp-server`. Install it (and its dependencies) into your Python environment:
+
+```bash
+pip install nec2-mcp-server
+```
+
+Dependencies (installed automatically):
+- `pynec` — NEC2++ C++ bindings for Python
+- `fastmcp` — MCP server framework
+- `pydantic` — Input validation
+
+> **Note**: `pynec` requires a C++ compiler during installation. On Windows, this means Visual Studio with the C++ Desktop Development workload. On Linux/macOS, a standard `gcc`/`clang` toolchain suffices.
+
+## Running the Server
+
+```bash
+python -m nec2_mcp_server
+```
+
+The server starts immediately and listens on stdin/stdout for MCP JSON-RPC messages. It holds one antenna model in memory at a time (replaced on each `create_antenna_model` call).
+
+## MCP Client Configuration
+
+Add this to your MCP client configuration (e.g., `.kiro/settings/mcp.json`, Claude Desktop config, or your custom orchestrator):
+
+```json
+{
+  "mcpServers": {
+    "nec2-antenna-sim": {
+      "command": "python",
+      "args": ["-m", "nec2_mcp_server"],
+      "disabled": false,
+      "autoApprove": [
+        "create_antenna_model",
+        "run_simulation",
+        "get_radiation_pattern",
+        "get_impedance"
+      ]
+    }
+  }
+}
+```
+
+## Tools API Reference
+
+The server exposes four tools. All responses use a consistent envelope:
+
+```json
+{"success": true, "data": { ... }}
+{"success": false, "error": "Human-readable error message"}
+```
+
+---
+
+### `create_antenna_model`
+
+Define antenna geometry with wires, excitation sources, optional loads, and optional ground.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `wires` | array | Yes | Wire definitions (1–2000) |
+| `sources` | array | Yes | Excitation sources (≥1) |
+| `loads` | array | No | Loading elements (R, L, C) |
+| `ground` | object | No | Ground plane configuration |
+
+**Wire definition:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `x1, y1, z1` | float | Start point (meters) |
+| `x2, y2, z2` | float | End point (meters) |
+| `segments` | int | Number of segments (1–2000) |
+| `radius` | float | Wire radius (meters, positive) |
+
+**Source definition:**
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `wire_index` | int | — | 0-based index into wires array |
+| `segment_index` | int | — | 1-based segment on that wire |
+| `voltage_real` | float | 1.0 | Real part of excitation voltage |
+| `voltage_imag` | float | 0.0 | Imaginary part of excitation voltage |
+
+**Load definition:**
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `wire_index` | int | — | 0-based index into wires array |
+| `segment_index` | int | — | 1-based segment on that wire |
+| `resistance` | float | 0.0 | Resistance (ohms) |
+| `inductance` | float | 0.0 | Inductance (henries) |
+| `capacitance` | float | 0.0 | Capacitance (farads) |
+
+**Ground model:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `type` | string | `"free_space"`, `"perfect"`, or `"real"` |
+| `conductivity` | float | Required for `"real"` (S/m, positive) |
+| `dielectric_constant` | float | Required for `"real"` (≥ 1.0) |
+
+**Returns:** Model metadata (wire count, source count, total segments, ground type).
+
+---
+
+### `run_simulation`
+
+Execute the NEC2 solver at specified frequencies. Exactly one frequency specification must be provided.
+
+**Parameters (mutually exclusive):**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `single_mhz` | float | A single frequency (positive) |
+| `list_mhz` | array of float | 1–1000 explicit frequencies (all positive) |
+| `sweep` | object | Linear sweep: `{start_mhz, stop_mhz, step_mhz}` |
+
+**Sweep object:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `start_mhz` | float | Start frequency (positive, ≤ stop_mhz) |
+| `stop_mhz` | float | Stop frequency (positive) |
+| `step_mhz` | float | Step size (positive, max 1000 points) |
+
+**Returns:** Impedance data at each frequency point (resistance, reactance, frequency).
+
+**Prerequisite:** `create_antenna_model` must be called first.
+
+---
+
+### `get_radiation_pattern`
+
+Retrieve far-field gain data after a simulation has been run.
+
+**Parameters (all optional):**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `azimuth` | object | 0–360°, step 5° | `{start_deg, stop_deg, step_deg}` |
+| `elevation` | object | 0–180°, step 5° | `{start_deg, stop_deg, step_deg}` |
+| `frequency_mhz` | float | — | Select frequency from multi-freq results |
+
+**Constraints:**
+- Azimuth: 0–360°, step ≥ 1°
+- Elevation: 0–180°, step ≥ 1°
+- Total data points (azimuth × elevation) must not exceed 100,000
+
+**Returns:**
+- Array of `{azimuth_deg, elevation_deg, gain_dbi}` points
+- Maximum gain value and direction
+- Front-to-back ratio (when applicable)
+
+**Prerequisite:** `run_simulation` must be called first.
+
+---
+
+### `get_impedance`
+
+Retrieve feed-point impedance, SWR, and bandwidth data.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `reference_impedance` | float | 50.0 | Reference impedance for SWR (ohms, positive) |
+
+**Returns:**
+- Complex impedance at each frequency (R + jX)
+- SWR at each frequency
+- Minimum SWR frequency
+- 2:1 SWR bandwidth (when applicable)
+
+**Prerequisite:** `run_simulation` must be called first.
+
+---
+
+## Workflow
+
+The tools must be called in order:
+
+```
+1. create_antenna_model  →  defines geometry
+2. run_simulation        →  solves at frequencies
+3. get_impedance         →  impedance / SWR results
+   get_radiation_pattern →  far-field gain results
+```
+
+Steps 3 and 4 can be called in any order or repeated. Calling `create_antenna_model` again replaces the current model and clears all results.
+
+## Units
+
+| Quantity | Unit |
+|----------|------|
+| Wire dimensions | meters |
+| Wire radius | meters |
+| Frequency | MHz |
+| Gain | dBi |
+| Angles | degrees |
+| Impedance | ohms |
+| SWR | dimensionless (≥ 1.0) |
+| Conductivity | S/m |
+
+## Design Guidelines for LLM System Prompts
+
+When building an LLM-based system around this server, include these in your system prompt:
+
+- Half-wave dipole length ≈ 143/f(MHz) meters
+- Quarter-wave monopole length ≈ 71.5/f(MHz) meters
+- Use at least 10 segments per half-wavelength for accuracy (minimum 7 per wire)
+- Typical wire radius: 0.001 m (~2mm diameter wire)
+- Average ground: conductivity 0.005 S/m, dielectric constant 13
+- Good ground: conductivity 0.03 S/m, dielectric constant 20
+- Check SWR < 2:1 across desired bandwidth for a good match
+- Feed point is usually at the center segment: `segment_index = (segments + 1) // 2`
+
+## Error Handling
+
+All errors return `{"success": false, "error": "..."}` with a human-readable message. Common errors:
+
+| Error | Cause |
+|-------|-------|
+| "No antenna model exists" | `run_simulation` called before `create_antenna_model` |
+| "No simulation results available" | `get_impedance`/`get_radiation_pattern` called before `run_simulation` |
+| "wire_index out of range" | Source or load references a wire that doesn't exist |
+| "segment_index exceeds wire's segment count" | Source or load references a segment beyond the wire's length |
+| "Exactly one of single_mhz, list_mhz, or sweep must be provided" | Zero or multiple frequency specs given |
+
+## Session Model
+
+The server is **stateful** — it holds one antenna model and one set of simulation results in memory. This means:
+
+- Each client session should have its own server process
+- State is lost when the process exits
+- Calling `create_antenna_model` replaces any existing model and clears results
+
+For multi-user deployments, spawn one `python -m nec2_mcp_server` process per active session.
+
+## License
+
+GPLv2 (inherited from PyNEC/NEC2++). For SaaS deployments where no software is distributed to users, the copyleft obligation does not apply.
+
+## Example: Half-Wave Dipole at 146 MHz
+
+```json
+// Step 1: Create model
+{
+  "wires": [
+    {"x1": -0.49, "y1": 0, "z1": 10, "x2": 0.49, "y2": 0, "z2": 10,
+     "segments": 21, "radius": 0.001}
+  ],
+  "sources": [{"wire_index": 0, "segment_index": 11}],
+  "ground": {"type": "real", "conductivity": 0.005, "dielectric_constant": 13}
+}
+
+// Step 2: Run simulation
+{"sweep": {"start_mhz": 140, "stop_mhz": 150, "step_mhz": 0.5}}
+
+// Step 3: Get impedance
+{"reference_impedance": 50}
+
+// Step 4: Get radiation pattern
+{"azimuth": {"start_deg": 0, "stop_deg": 360, "step_deg": 5},
+ "elevation": {"start_deg": 0, "stop_deg": 90, "step_deg": 5}}
+```

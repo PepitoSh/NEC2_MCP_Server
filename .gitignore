@@ -1,0 +1,66 @@
+# Node
+node_modules/
+
+# Angular build output
+src/paragraphy-ui/dist/
+src/paragraphy-ui/.angular/
+
+# .NET build output
+**/bin/
+**/obj/
+
+# Deploy output (rebuilt from source)
+deploy/api/*.dll
+deploy/api/*.exe
+deploy/api/*.pdb
+deploy/api/*.json
+deploy/api/*.deps.json
+deploy/api/*.runtimeconfig.json
+deploy/api/*.staticwebassets.endpoints.json
+deploy/ui/*.js
+deploy/ui/*.css
+deploy/ui/favicon.ico
+deploy/ui/index.html
+
+# Keep deploy web.configs (they have IIS routing rules)
+!deploy/ui/web.config
+!deploy/api/web.config
+
+# Logs
+deploy/api/logs/
+
+# IDE
+.vscode/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Kiro local artifacts (keep specs for design documentation)
+.kiro/settings/
+.kiro/steering/
+.kiro/hooks/
+.kirograph/
+
+# Hypothesis cache
+.hypothesis/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+*.pyd
+*.so
+
+# PyNEC build directory
+_build_pynec/
+
+# Virtual environments
+.venv/
+venv/

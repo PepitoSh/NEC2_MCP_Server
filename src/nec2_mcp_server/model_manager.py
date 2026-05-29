@@ -1,0 +1,643 @@
+"""Model manager: translates validated domain objects into PyNEC API calls.
+
+This module implements the core simulation logic:
+- create_model: builds a PyNEC nec_context from validated input
+- run_simulation: configures frequencies and executes the NEC2 solver
+- get_radiation_pattern: extracts gain data and computes pattern metrics
+- get_impedance: calculates SWR, min-SWR frequency, and 2:1 bandwidth
+"""
+
+from __future__ import annotations
+
+import math
+from typing import List, Optional
+
+from .models import (
+    CreateAntennaModelInput,
+    FrequencySpec,
+    GetImpedanceInput,
+    GetRadiationPatternInput,
+    ImpedancePoint,
+    ModelMetadata,
+    RadiationPatternData,
+    RadiationPatternPoint,
+    SimulationResults,
+)
+from .response import error_response, success_response
+from .state import ServerState
+
+# Conditional PyNEC import — allows the module to load even if PyNEC is missing.
+try:
+    import PyNEC
+
+    PYNEC_AVAILABLE = True
+except ImportError:
+    PYNEC_AVAILABLE = False
+
+
+# =============================================================================
+# Task 4.1: Model creation
+# Requirements: 1.1, 1.3, 1.4, 1.5, 1.6, 1.7, 5.5, 5.6
+# =============================================================================
+
+
+def create_model(input: CreateAntennaModelInput, state: ServerState) -> dict:
+    """Build a PyNEC antenna model from validated input and store in server state.
+
+    Creates a nec_context, adds wires, configures ground, excitation sources,
+    and loads. Replaces any existing model and discards previous results.
+
+    Args:
+        input: Validated antenna model definition.
+        state: Server state to store the new model in.
+
+    Returns:
+        A success_response with model metadata, or an error_response on failure.
+    """
+    if not PYNEC_AVAILABLE:
+        return error_response("PyNEC is not installed. Cannot create antenna model.")
+
+    try:
+        context = PyNEC.nec_context()
+        geo = context.get_geometry()
+
+        # Add wires — tags are 1-based
+        for i, wire in enumerate(input.wires):
+            tag = i + 1
+            geo.wire(
+                tag,
+                wire.segments,
+                wire.x1, wire.y1, wire.z1,
+                wire.x2, wire.y2, wire.z2,
+                wire.radius,
+                1.0,  # ratio_start
+                1.0,  # ratio_end
+            )
+
+        # Determine ground flag for geometry_complete
+        ground = input.ground
+        ground_type = ground.type if ground else "free_space"
+        ground_flag = 0 if ground_type == "free_space" else 1
+
+        context.geometry_complete(ground_flag)
+
+        # Configure ground card
+        if ground_type == "free_space":
+            context.gn_card(-1, 0, 0, 0, 0, 0, 0, 0)
+        elif ground_type == "perfect":
+            context.gn_card(1, 0, 0, 0, 0, 0, 0, 0)
+        elif ground_type == "real":
+            context.gn_card(
+                2, 0,
+                ground.dielectric_constant,
+                ground.conductivity,
+                0, 0, 0, 0,
+            )
+
+        # Add excitation sources
+        for source in input.sources:
+            wire_tag = source.wire_index + 1  # convert 0-based index to 1-based tag
+            context.ex_card(
+                0,  # excitation type: voltage source
+                wire_tag,
+                source.segment_index,
+                0,  # approximation flag
+                source.voltage_real,
+                source.voltage_imag,
+                0.0, 0.0, 0.0, 0.0,
+            )
+
+        # Add loads
+        if input.loads:
+            for load in input.loads:
+                wire_tag = load.wire_index + 1
+                context.ld_card(
+                    0,  # load type: series RLC
+                    wire_tag,
+                    load.segment_index,
+                    load.segment_index,
+                    load.resistance,
+                    load.inductance,
+                    load.capacitance,
+                )
+
+        # Compute metadata
+        total_segments = sum(w.segments for w in input.wires)
+        metadata = ModelMetadata(
+            wire_count=len(input.wires),
+            source_count=len(input.sources),
+            load_count=len(input.loads) if input.loads else 0,
+            ground_type=ground_type,
+            total_segments=total_segments,
+        )
+
+        # Store in server state (clears previous results)
+        state.replace_model(context, metadata)
+
+        return success_response({
+            "message": "Antenna model created successfully.",
+            "wire_count": metadata.wire_count,
+            "source_count": metadata.source_count,
+            "load_count": metadata.load_count,
+            "ground_type": metadata.ground_type,
+            "total_segments": metadata.total_segments,
+        })
+
+    except Exception as e:
+        return error_response(f"NEC2 solver error: {str(e)}")
+
+
+# =============================================================================
+# Task 4.2: Simulation execution
+# Requirements: 2.1, 2.2, 2.3, 2.9
+# =============================================================================
+
+
+def _resolve_frequencies(freq_spec: FrequencySpec) -> List[float]:
+    """Convert a FrequencySpec into a flat list of frequencies in MHz.
+
+    For sweeps, always includes stop_mhz as the final point even if the step
+    doesn't land exactly on it.
+    """
+    if freq_spec.single_mhz is not None:
+        return [freq_spec.single_mhz]
+    elif freq_spec.list_mhz is not None:
+        return list(freq_spec.list_mhz)
+    elif freq_spec.sweep is not None:
+        sweep = freq_spec.sweep
+        freqs: List[float] = []
+        current = sweep.start_mhz
+        while current <= sweep.stop_mhz + sweep.step_mhz * 1e-9:
+            freqs.append(round(current, 10))
+            current += sweep.step_mhz
+        # Always include stop_mhz if not already present (inclusive endpoint)
+        if freqs and abs(freqs[-1] - sweep.stop_mhz) > sweep.step_mhz * 1e-6:
+            freqs.append(sweep.stop_mhz)
+        return freqs
+    return []
+
+
+def run_simulation(freq_spec: FrequencySpec, state: ServerState) -> dict:
+    """Execute the NEC2 solver for the given frequency specification.
+
+    Solves each frequency individually using fr_card + rp_card pairs to ensure
+    correct result indexing. This avoids mislabeling issues with native sweep
+    mode when the step doesn't land exactly on stop_mhz.
+
+    Args:
+        freq_spec: Validated frequency specification.
+        state: Server state containing the current antenna model.
+
+    Returns:
+        A success_response with simulation summary and impedance data.
+    """
+    if not state.has_model():
+        return error_response(
+            "No antenna model exists. Call create_antenna_model first."
+        )
+
+    if not PYNEC_AVAILABLE:
+        return error_response("PyNEC is not installed. Cannot run simulation.")
+
+    try:
+        context = state.context
+        frequencies = _resolve_frequencies(freq_spec)
+
+        if not frequencies:
+            return error_response("No frequencies resolved from specification.")
+
+        n_freq = len(frequencies)
+        impedance_data: List[ImpedancePoint] = []
+
+        # Get the current rp_call_count to track cumulative index.
+        # This ensures correct indexing even after multiple run_simulation calls.
+        base_rp_count = getattr(state, 'rp_call_count', 0)
+
+        # Unified approach: solve each frequency individually.
+        # This avoids native sweep mode mislabeling and ensures each frequency
+        # gets its own fr_card+rp_card pair with correct result indexing.
+        for i, freq in enumerate(frequencies):
+            context.fr_card(0, 1, freq, 0)
+            context.rp_card(0, 1, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+            result_idx = base_rp_count + i
+            ipt = context.get_input_parameters(result_idx)
+            z = ipt.get_impedance()
+            if hasattr(z, '__len__') and len(z) > 0:
+                r = z[0].real
+                x = z[0].imag
+            else:
+                r = complex(z).real
+                x = complex(z).imag
+            impedance_data.append(ImpedancePoint(
+                frequency_mhz=freq,
+                resistance_ohms=r,
+                reactance_ohms=x,
+            ))
+
+        # Update cumulative rp_call_count
+        state.rp_call_count = base_rp_count + n_freq
+
+        results = SimulationResults(
+            frequencies_mhz=frequencies,
+            impedance_data=impedance_data,
+            has_radiation_pattern=False,
+            radiation_patterns={},
+        )
+        state.store_results(results)
+
+        # Best-effort convergence warning detection:
+        # NEC2 can produce negative resistance values when the model has
+        # convergence issues (e.g., segments too short relative to wavelength).
+        warnings = []
+        for pt in impedance_data:
+            if pt.resistance_ohms < 0:
+                warnings.append({
+                    "type": "convergence",
+                    "frequency_mhz": pt.frequency_mhz,
+                    "detail": "Negative resistance indicates possible convergence issue",
+                })
+
+        response = {
+            "message": "Simulation completed successfully.",
+            "frequency_count": n_freq,
+            "frequencies_mhz": frequencies,
+            "impedance": [
+                {
+                    "frequency_mhz": pt.frequency_mhz,
+                    "resistance_ohms": pt.resistance_ohms,
+                    "reactance_ohms": pt.reactance_ohms,
+                }
+                for pt in impedance_data
+            ],
+        }
+        if warnings:
+            response["warnings"] = warnings
+
+        return success_response(response)
+
+    except Exception as e:
+        return error_response(f"NEC2 solver error: {str(e)}")
+
+
+# =============================================================================
+# Task 4.3: Radiation pattern extraction
+# Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.7
+# =============================================================================
+
+
+def get_radiation_pattern(
+    input: GetRadiationPatternInput, state: ServerState
+) -> dict:
+    """Extract radiation pattern data from simulation results.
+
+    Configures the RP card with the requested angular ranges, extracts gain
+    data, computes max gain direction and front-to-back ratio.
+
+    Args:
+        input: Validated radiation pattern request parameters.
+        state: Server state containing simulation results.
+
+    Returns:
+        A success_response with pattern data, or an error_response.
+    """
+    if not state.has_results():
+        return error_response(
+            "No simulation results available. Call run_simulation first."
+        )
+
+    if not PYNEC_AVAILABLE:
+        return error_response("PyNEC is not installed. Cannot extract radiation pattern.")
+
+    try:
+        results = state.simulation_results
+        context = state.context
+
+        # Determine which frequency to use
+        if input.frequency_mhz is not None:
+            # Find the matching frequency index
+            target_freq = input.frequency_mhz
+            freq_index = None
+            for i, f in enumerate(results.frequencies_mhz):
+                if abs(f - target_freq) < 1e-6:
+                    freq_index = i
+                    break
+            if freq_index is None:
+                available = ", ".join(f"{f:.3f}" for f in results.frequencies_mhz)
+                return error_response(
+                    f"Frequency {target_freq} MHz not found in simulation results. "
+                    f"Available frequencies: {available}"
+                )
+            selected_freq = target_freq
+        else:
+            # Default to first frequency
+            freq_index = 0
+            selected_freq = results.frequencies_mhz[0]
+
+        # Resolve angular ranges (defaults: azimuth 0-360 step 5, elevation 0-180 step 5)
+        if input.azimuth is not None:
+            az_start = input.azimuth.start_deg
+            az_stop = input.azimuth.stop_deg
+            az_step = input.azimuth.step_deg
+        else:
+            az_start = 0.0
+            az_stop = 360.0
+            az_step = 5.0
+
+        if input.elevation is not None:
+            el_start = input.elevation.start_deg
+            el_stop = input.elevation.stop_deg
+            el_step = input.elevation.step_deg
+        else:
+            el_start = 0.0
+            el_stop = 180.0
+            el_step = 5.0
+
+        # Calculate number of theta (elevation) and phi (azimuth) points
+        n_theta = int((el_stop - el_start) / el_step) + 1
+        n_phi = int((az_stop - az_start) / az_step) + 1
+
+        # Re-run simulation at the specific frequency to get radiation pattern
+        context.fr_card(0, 1, selected_freq, 0)
+
+        # Configure rp_card:
+        # rp_card(calc_mode, n_theta, n_phi, output_format, normalization, D, A,
+        #         theta0, phi0, delta_theta, delta_phi, radial_distance, gain_norm)
+        context.rp_card(
+            0,        # calc_mode: normal
+            n_theta,  # number of theta (elevation) values
+            n_phi,    # number of phi (azimuth) values
+            0,        # output_format
+            0,        # normalization
+            0, 0,     # D, A
+            el_start, # theta0 (elevation start)
+            az_start, # phi0 (azimuth start)
+            el_step,  # delta_theta
+            az_step,  # delta_phi
+            0.0,      # radial_distance
+            0.0,      # gain_norm
+        )
+
+        # Extract radiation pattern data
+        # Use the tracked rp_call_count to know the correct index.
+        # The rp_card we just called is at index = state.rp_call_count
+        # (since run_simulation set rp_call_count to the number of rp_cards it made)
+        rp_index = getattr(state, 'rp_call_count', 0)
+        # Update the count for future calls
+        state.rp_call_count = rp_index + 1
+
+        rp = None
+        try:
+            rp = context.get_radiation_pattern(rp_index)
+        except Exception:
+            pass
+
+        # Fallback: scan for matching dimensions if direct index failed
+        if rp is None or rp.get_ntheta() != n_theta or rp.get_nphi() != n_phi:
+            for rp_idx in range(20, -1, -1):
+                try:
+                    candidate = context.get_radiation_pattern(rp_idx)
+                    if candidate is not None and candidate.get_ntheta() == n_theta and candidate.get_nphi() == n_phi:
+                        rp = candidate
+                        break
+                except Exception:
+                    continue
+
+        if rp is None:
+            return error_response("Failed to retrieve radiation pattern from NEC2 solver.")
+
+        # Get gain data — PyNEC's get_gain_tot() returns a flat numpy array
+        # of length n_theta * n_phi, indexed as: theta_idx * n_phi + phi_idx
+        # (phi varies fastest for each theta value)
+        gains_db = rp.get_gain_tot()
+
+        # Build pattern points
+        points: List[RadiationPatternPoint] = []
+        max_gain = -float("inf")
+        max_az = 0.0
+        max_el = 0.0
+
+        for theta_idx in range(n_theta):
+            for phi_idx in range(n_phi):
+                elevation = el_start + theta_idx * el_step
+                azimuth = az_start + phi_idx * az_step
+
+                # Flat array: index = theta_idx * n_phi + phi_idx
+                flat_idx = theta_idx * n_phi + phi_idx
+                if flat_idx < len(gains_db):
+                    gain = float(gains_db[flat_idx])
+                else:
+                    gain = 0.0
+
+                points.append(RadiationPatternPoint(
+                    azimuth_deg=azimuth,
+                    elevation_deg=elevation,
+                    gain_dbi=gain,
+                ))
+
+                if gain > max_gain:
+                    max_gain = gain
+                    max_az = azimuth
+                    max_el = elevation
+
+        # Compute front-to-back ratio
+        # Find gain at (max_az + 180) % 360, same elevation
+        front_to_back: Optional[float] = None
+        opposite_az = (max_az + 180.0) % 360.0
+
+        for pt in points:
+            if (abs(pt.azimuth_deg - opposite_az) < 1e-6 and
+                    abs(pt.elevation_deg - max_el) < 1e-6):
+                diff = max_gain - pt.gain_dbi
+                if diff >= 3.0:
+                    front_to_back = diff
+                break
+
+        # Store pattern in results
+        pattern_data = RadiationPatternData(
+            points=points,
+            max_gain_dbi=max_gain,
+            max_gain_azimuth_deg=max_az,
+            max_gain_elevation_deg=max_el,
+            front_to_back_ratio_db=front_to_back,
+        )
+        results.radiation_patterns[selected_freq] = pattern_data
+        results.has_radiation_pattern = True
+
+        # Build response
+        response_data: dict = {
+            "frequency_mhz": selected_freq,
+            "pattern": [
+                {
+                    "azimuth_deg": pt.azimuth_deg,
+                    "elevation_deg": pt.elevation_deg,
+                    "gain_dbi": pt.gain_dbi,
+                }
+                for pt in points
+            ],
+            "max_gain": {
+                "gain_dbi": max_gain,
+                "azimuth_deg": max_az,
+                "elevation_deg": max_el,
+            },
+        }
+
+        if front_to_back is not None:
+            response_data["front_to_back_ratio_db"] = front_to_back
+
+        return success_response(response_data)
+
+    except Exception as e:
+        return error_response(f"NEC2 solver error: {str(e)}")
+
+
+# =============================================================================
+# Task 4.4: Impedance and SWR calculations
+# Requirements: 4.1, 4.2, 4.3, 4.4, 4.5
+# =============================================================================
+
+
+def _calculate_swr(resistance: float, reactance: float, z0: float) -> float:
+    """Calculate SWR from complex impedance and reference impedance.
+
+    SWR = (1 + |Γ|) / (1 - |Γ|) where Γ = (Z - Z₀) / (Z + Z₀)
+    Result is always >= 1.0.
+    """
+    z = complex(resistance, reactance)
+    z_ref = complex(z0, 0)
+
+    denominator = z + z_ref
+    if abs(denominator) == 0:
+        return float("inf")
+
+    gamma = (z - z_ref) / denominator
+    gamma_mag = abs(gamma)
+
+    if gamma_mag >= 1.0:
+        return float("inf")
+
+    swr = (1.0 + gamma_mag) / (1.0 - gamma_mag)
+    return max(swr, 1.0)
+
+
+def _interpolate_swr_crossing(
+    freq1: float, swr1: float, freq2: float, swr2: float, target_swr: float
+) -> float:
+    """Linear interpolation to find frequency where SWR crosses target value."""
+    if abs(swr2 - swr1) < 1e-12:
+        return (freq1 + freq2) / 2.0
+    fraction = (target_swr - swr1) / (swr2 - swr1)
+    return freq1 + fraction * (freq2 - freq1)
+
+
+def get_impedance(input: GetImpedanceInput, state: ServerState) -> dict:
+    """Calculate impedance, SWR, min-SWR frequency, and 2:1 bandwidth.
+
+    Args:
+        input: Validated impedance request parameters.
+        state: Server state containing simulation results.
+
+    Returns:
+        A success_response with impedance data, or an error_response.
+    """
+    if not state.has_results():
+        return error_response(
+            "No simulation results available. Call run_simulation first."
+        )
+
+    results = state.simulation_results
+    z0 = input.reference_impedance if input.reference_impedance is not None else 50.0
+
+    # Calculate SWR for each frequency
+    impedance_entries = []
+    min_swr = float("inf")
+    min_swr_freq = 0.0
+
+    for point in results.impedance_data:
+        swr = _calculate_swr(point.resistance_ohms, point.reactance_ohms, z0)
+        impedance_entries.append({
+            "frequency_mhz": point.frequency_mhz,
+            "resistance_ohms": point.resistance_ohms,
+            "reactance_ohms": point.reactance_ohms,
+            "swr": swr,
+        })
+        if swr < min_swr:
+            min_swr = swr
+            min_swr_freq = point.frequency_mhz
+
+    # Build response
+    response_data: dict = {
+        "reference_impedance_ohms": z0,
+        "impedance": impedance_entries,
+        "min_swr": {
+            "frequency_mhz": min_swr_freq,
+            "swr": min_swr,
+        },
+    }
+
+    # Compute 2:1 SWR bandwidth via linear interpolation
+    bandwidth = _compute_bandwidth(impedance_entries, target_swr=2.0)
+    if bandwidth is not None:
+        response_data["bandwidth_2to1_swr"] = bandwidth
+
+    return success_response(response_data)
+
+
+def _compute_bandwidth(
+    impedance_entries: List[dict], target_swr: float
+) -> Optional[dict]:
+    """Compute bandwidth where SWR is below target via linear interpolation.
+
+    Conditions for inclusion:
+    - At least two frequencies have SWR <= target_swr
+    - SWR exceeds target_swr at both a lower and upper frequency in the range
+
+    Returns dict with lower_mhz and upper_mhz, or None if conditions not met.
+    """
+    if len(impedance_entries) < 3:
+        return None
+
+    # Check at least two frequencies have SWR <= target
+    below_target = [e for e in impedance_entries if e["swr"] <= target_swr]
+    if len(below_target) < 2:
+        return None
+
+    # Find lower crossing: first transition from above to below target
+    lower_mhz: Optional[float] = None
+    upper_mhz: Optional[float] = None
+
+    # Scan for lower boundary: need SWR > target before SWR <= target
+    for i in range(1, len(impedance_entries)):
+        prev = impedance_entries[i - 1]
+        curr = impedance_entries[i]
+        if prev["swr"] > target_swr and curr["swr"] <= target_swr:
+            lower_mhz = _interpolate_swr_crossing(
+                prev["frequency_mhz"], prev["swr"],
+                curr["frequency_mhz"], curr["swr"],
+                target_swr,
+            )
+            break
+
+    # Scan for upper boundary: last transition from below to above target
+    for i in range(len(impedance_entries) - 1, 0, -1):
+        prev = impedance_entries[i - 1]
+        curr = impedance_entries[i]
+        if prev["swr"] <= target_swr and curr["swr"] > target_swr:
+            upper_mhz = _interpolate_swr_crossing(
+                prev["frequency_mhz"], prev["swr"],
+                curr["frequency_mhz"], curr["swr"],
+                target_swr,
+            )
+            break
+
+    # Both crossings must be found
+    if lower_mhz is None or upper_mhz is None:
+        return None
+
+    if lower_mhz >= upper_mhz:
+        return None
+
+    return {
+        "lower_mhz": lower_mhz,
+        "upper_mhz": upper_mhz,
+    }
