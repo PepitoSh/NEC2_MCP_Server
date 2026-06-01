@@ -83,6 +83,22 @@ class TestExcitationSource:
         with pytest.raises(ValidationError, match="segment_index"):
             ExcitationSource(wire_index=0, segment_index=0)
 
+    def test_nan_voltage_real_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            ExcitationSource(wire_index=0, segment_index=1, voltage_real=float("nan"))
+
+    def test_inf_voltage_real_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            ExcitationSource(wire_index=0, segment_index=1, voltage_real=float("inf"))
+
+    def test_nan_voltage_imag_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            ExcitationSource(wire_index=0, segment_index=1, voltage_imag=float("nan"))
+
+    def test_inf_voltage_imag_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            ExcitationSource(wire_index=0, segment_index=1, voltage_imag=float("-inf"))
+
 
 # --- LoadingElement tests ---
 
@@ -101,6 +117,22 @@ class TestLoadingElement:
     def test_negative_wire_index_rejected(self):
         with pytest.raises(ValidationError):
             LoadingElement(wire_index=-1, segment_index=1)
+
+    def test_nan_resistance_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            LoadingElement(wire_index=0, segment_index=1, resistance=float("nan"))
+
+    def test_inf_resistance_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            LoadingElement(wire_index=0, segment_index=1, resistance=float("inf"))
+
+    def test_nan_inductance_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            LoadingElement(wire_index=0, segment_index=1, inductance=float("nan"))
+
+    def test_inf_capacitance_rejected(self):
+        with pytest.raises(ValidationError, match="finite"):
+            LoadingElement(wire_index=0, segment_index=1, capacitance=float("-inf"))
 
 
 # --- GroundModel tests ---

@@ -4,6 +4,8 @@ Tests angular range point counting, max gain identification, and
 front-to-back ratio conditional inclusion.
 """
 
+import math
+
 from hypothesis import given, settings, assume
 from hypothesis import strategies as st
 
@@ -43,9 +45,9 @@ def test_angular_range_point_count(az_range, el_range):
     az_start, az_stop, az_step = az_range
     el_start, el_stop, el_step = el_range
 
-    # Calculate expected counts using the formula from the design
-    az_count = int((az_stop - az_start) / az_step) + 1
-    el_count = int((el_stop - el_start) / el_step) + 1
+    # Calculate expected counts using the formula from the design (ceil)
+    az_count = math.ceil((az_stop - az_start) / az_step) + 1
+    el_count = math.ceil((el_stop - el_start) / el_step) + 1
 
     # Ensure we don't generate absurdly large patterns
     assume(az_count > 0)

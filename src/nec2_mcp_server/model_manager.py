@@ -354,8 +354,8 @@ def get_radiation_pattern(
             el_step = 5.0
 
         # Calculate number of theta (elevation) and phi (azimuth) points
-        n_theta = int((el_stop - el_start) / el_step) + 1
-        n_phi = int((az_stop - az_start) / az_step) + 1
+        n_theta = math.ceil((el_stop - el_start) / el_step) + 1
+        n_phi = math.ceil((az_stop - az_start) / az_step) + 1
 
         # Re-run simulation at the specific frequency to get radiation pattern
         context.fr_card(0, 1, selected_freq, 0)
@@ -501,23 +501,23 @@ def _calculate_swr(resistance: float, reactance: float, z0: float) -> float:
     """Calculate SWR from complex impedance and reference impedance.
 
     SWR = (1 + |Γ|) / (1 - |Γ|) where Γ = (Z - Z₀) / (Z + Z₀)
-    Result is always >= 1.0.
+    Result is always >= 1.0. Capped at 999.99 to ensure JSON compliance.
     """
     z = complex(resistance, reactance)
     z_ref = complex(z0, 0)
 
     denominator = z + z_ref
     if abs(denominator) == 0:
-        return float("inf")
+        return 999.99
 
     gamma = (z - z_ref) / denominator
     gamma_mag = abs(gamma)
 
     if gamma_mag >= 1.0:
-        return float("inf")
+        return 999.99
 
     swr = (1.0 + gamma_mag) / (1.0 - gamma_mag)
-    return max(swr, 1.0)
+    return min(max(swr, 1.0), 999.99)
 
 
 def _interpolate_swr_crossing(
@@ -564,6 +564,9 @@ def get_impedance(input: GetImpedanceInput, state: ServerState) -> dict:
         if swr < min_swr:
             min_swr = swr
             min_swr_freq = point.frequency_mhz
+
+    # Sort by frequency for correct bandwidth calculation
+    impedance_entries.sort(key=lambda e: e["frequency_mhz"])
 
     # Build response
     response_data: dict = {

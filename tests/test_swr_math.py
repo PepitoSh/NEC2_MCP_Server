@@ -38,11 +38,13 @@ def test_swr_matches_formula(resistance, reactance, z0):
     gamma_mag = abs(gamma)
 
     if gamma_mag >= 1.0:
-        # SWR should be infinity
-        assert swr == float("inf")
+        # SWR should be capped at 999.99
+        assert swr == 999.99
     else:
         expected_swr = (1.0 + gamma_mag) / (1.0 - gamma_mag)
-        assert abs(swr - expected_swr) < 1e-9 * expected_swr or abs(swr - expected_swr) < 1e-9
+        # SWR is capped at 999.99 for JSON compliance
+        expected_swr = min(expected_swr, 999.99)
+        assert abs(swr - expected_swr) < 1e-9 * max(expected_swr, 1.0) or abs(swr - expected_swr) < 1e-9
 
 
 @given(

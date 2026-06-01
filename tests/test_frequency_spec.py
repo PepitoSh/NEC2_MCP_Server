@@ -94,6 +94,48 @@ def test_sweep_produces_correct_frequency_sequence(start, step, num_steps):
 
 
 @given(
+    start=st.floats(min_value=0.1, max_value=100.0, allow_nan=False, allow_infinity=False),
+    step=st.floats(min_value=0.1, max_value=10.0, allow_nan=False, allow_infinity=False),
+    num_steps=st.integers(min_value=2, max_value=20),
+    extra_fraction=st.floats(min_value=0.1, max_value=0.9, allow_nan=False, allow_infinity=False),
+)
+@settings(max_examples=100)
+def test_sweep_non_exact_stop_includes_endpoint(start, step, num_steps, extra_fraction):
+    """When stop doesn't land exactly on a step, the sweep still includes stop.
+
+    The final interval may be shorter than step_mhz (inclusive endpoint behavior).
+
+    **Validates: Requirements 2.1, 2.2, 2.3**
+    """
+    # Create a stop that doesn't land exactly on a step boundary
+    stop = start + num_steps * step + extra_fraction * step
+
+    assume(stop > 0)
+    assume(stop <= 10000.0)
+
+    sweep = FrequencySweep(start_mhz=start, stop_mhz=stop, step_mhz=step)
+    spec = FrequencySpec(sweep=sweep)
+    result = _resolve_frequencies(spec)
+
+    # The result should include stop as the final point
+    assert abs(result[-1] - stop) < 1e-6
+
+    # First frequency is start
+    assert abs(result[0] - start) < 1e-6
+
+    # All intermediate spacings (except possibly the last) should be step
+    for i in range(1, len(result) - 1):
+        spacing = result[i] - result[i - 1]
+        assert abs(spacing - step) < step * 1e-6
+
+    # The last spacing should be <= step (may be shorter due to inclusive endpoint)
+    if len(result) > 1:
+        last_spacing = result[-1] - result[-2]
+        assert last_spacing > 0
+        assert last_spacing <= step + step * 1e-6
+
+
+@given(
     start=st.floats(min_value=0.1, max_value=500.0, allow_nan=False, allow_infinity=False),
     step=st.floats(min_value=0.1, max_value=50.0, allow_nan=False, allow_infinity=False),
 )

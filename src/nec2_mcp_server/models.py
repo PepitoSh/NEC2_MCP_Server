@@ -103,6 +103,13 @@ class ExcitationSource(BaseModel):
             raise ValueError(f"segment_index must be >= 1, got {v}")
         return v
 
+    @field_validator("voltage_real", "voltage_imag")
+    @classmethod
+    def voltage_must_be_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError(f"Voltage must be a finite number, got {v}")
+        return v
+
 
 class LoadingElement(BaseModel):
     """An impedance (R, L, C) applied to a wire segment.
@@ -128,6 +135,13 @@ class LoadingElement(BaseModel):
     def segment_index_must_be_positive(cls, v: int) -> int:
         if v < 1:
             raise ValueError(f"segment_index must be >= 1, got {v}")
+        return v
+
+    @field_validator("resistance", "inductance", "capacitance")
+    @classmethod
+    def load_values_must_be_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError(f"Load parameter must be a finite number, got {v}")
         return v
 
 
@@ -463,8 +477,8 @@ class GetRadiationPatternInput(BaseModel):
             el_stop = 180.0
             el_step = 5.0
 
-        az_count = int((az_stop - az_start) / az_step) + 1
-        el_count = int((el_stop - el_start) / el_step) + 1
+        az_count = math.ceil((az_stop - az_start) / az_step) + 1
+        el_count = math.ceil((el_stop - el_start) / el_step) + 1
         total_points = az_count * el_count
 
         if total_points > 100_000:
