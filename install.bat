@@ -43,15 +43,15 @@ python -m pip install --upgrade pip
 
 echo.
 echo [2/6] Installing numpy and SWIG (build dependencies for PyNEC)...
-pip install numpy swig
+python -m pip install numpy swig
 
 echo.
 echo [3/6] Installing core dependencies (fastmcp, pydantic)...
-pip install fastmcp pydantic
+python -m pip install fastmcp pydantic
 
 echo.
 echo [4/6] Installing dev dependencies (pytest, hypothesis, pytest-cov)...
-pip install pytest hypothesis pytest-cov
+python -m pip install pytest hypothesis pytest-cov
 
 echo.
 echo [5/6] Building and installing PyNEC from source...
@@ -109,7 +109,7 @@ if not exist "%BUILD_DIR%\PyNEC\PyNEC_wrap.cxx" (
 )
 
 echo   Compiling and installing PyNEC (this may take 1-2 minutes)...
-pip install --no-build-isolation "%BUILD_DIR%\PyNEC"
+python -m pip install --no-build-isolation "%BUILD_DIR%\PyNEC"
 if errorlevel 1 (
     echo.
     echo ERROR: PyNEC build failed. Ensure Visual Studio C++ tools are installed.
@@ -119,7 +119,7 @@ if errorlevel 1 (
 
 echo.
 echo [6/6] Installing project in editable mode...
-pip install -e "%PROJECT_ROOT%" --no-deps
+python -m pip install -e "%PROJECT_ROOT%" --no-deps
 
 echo.
 echo ============================================
