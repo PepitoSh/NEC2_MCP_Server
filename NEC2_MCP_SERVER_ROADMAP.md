@@ -2,30 +2,37 @@
 
 This document outlines features and enhancements for the NEC2 MCP Server, ordered by implementation sequence.
 
-## Current State (v0.1.0)
+## Current State (v0.2.0)
 
-The server provides four core tools:
+The server provides six core tools:
 - `create_antenna_model` — Wire geometry, sources, loads, ground
 - `run_simulation` — Frequency-domain solver execution
 - `get_radiation_pattern` — Far-field gain extraction
 - `get_impedance` — Impedance, SWR, bandwidth analysis
+- `save_model` — Serialize to native JSON or NEC2 card deck format
+- `load_model` — Load from native JSON or NEC2 card deck format
 
-140 tests passing, 15 correctness properties verified.
+315 tests passing, 24 correctness properties verified.
 
 ---
 
-## Phase 1: Session Persistence ⭐ NEXT UP (P0)
+## Phase 1: Session Persistence ✅ COMPLETE
 
-### 1.1 Save/Load/List Antenna Designs
-**Effort:** Low
+### 1.1 Save/Load Antenna Designs
+**Status:** Implemented in v0.2.0
 
-Save and restore antenna models across sessions. First feature to implement.
+Save and restore antenna models in two formats:
+- **Native JSON** — structured, versioned format for database storage and RAG processing (includes simulation results, metadata)
+- **NEC card deck** — standard .nec format for interoperability with EZNEC, 4nec2, xnec2c, cocoaNEC
 
-**New tools:** `save_model` / `load_model` / `list_models`
-- Stores model definition (geometry, sources, loads, ground) as JSON
-- Enables building a library of reference antennas that can be recalled and shared
-- Allows resuming work without re-creating the model
-- Supports naming and tagging designs for easy retrieval
+**Tools:** `save_model` / `load_model`
+- Supports `format="native"` and `format="nec"`
+- Native format preserves full double-precision fidelity and simulation results
+- NEC format produces EZNEC Pro2+ v7.0-compatible output
+- Metadata (name, description, tags) auto-fills from state on subsequent saves
+- Batch error reporting on NEC import (all validation errors reported at once)
+- Atomic state replacement (failed loads preserve existing model)
+- No file I/O — server returns/accepts string content only
 
 ---
 
@@ -183,13 +190,14 @@ Store multiple named antenna configurations and compare them.
 - Returns: comparison table (gain, SWR, bandwidth, beamwidth, F/B for each)
 - Supports: side-by-side polar plots
 
-### 4.5 NEC File Import/Export
-**Effort:** Medium
+### 4.5 NEC File Import/Export ✅ COMPLETE
+**Status:** Implemented in v0.2.0 (as part of `save_model` / `load_model` with `format="nec"`)
 
 Import standard .nec card deck files and export models as .nec files.
 
-**New tool:** `import_nec_file` / `export_nec_file`
-- Supports: standard NEC2 card format (CM, CE, GW, GE, GN, EX, FR, RP, etc.)
+- Supports: standard NEC2 card format (CM, CE, GW, GE, GN, EX, FR, RP, LD, EN)
+- Fortran-style fixed-column format output (EZNEC Pro2+ v7.0 compatible)
+- Tolerant parser: handles comma/space/tab delimiters, mixed case, blank lines
 - Use cases: Interop with EZNEC, 4nec2, xnec2c, cocoaNEC
 
 ---
@@ -265,8 +273,8 @@ Interactive mode where small parameter changes produce instant feedback.
 
 | Feature | Impact | Effort | Priority |
 |---------|--------|--------|----------|
-| **Session persistence (save/load designs)** | **High** | **Low** | **P0** |
-| Beamwidth calculation | High | Low | **P1** |
+| ~~**Session persistence (save/load designs)**~~ | ~~**High**~~ | ~~**Low**~~ | ~~**P0 ✅**~~ |
+| Beamwidth calculation | High | Low | **P1** ⭐ NEXT UP |
 | SWR/impedance plotting | High | Low | **P1** |
 | Radiation pattern plotting | High | Medium | **P1** |
 | Single-parameter optimizer | High | Medium | **P1** |
@@ -280,7 +288,7 @@ Interactive mode where small parameter changes produce instant feedback.
 | Bandwidth optimizer | Medium | Medium | **P3** |
 | Stacking/array analysis | Medium | Medium | **P3** |
 | Antenna comparison | Medium | Medium | **P3** |
-| NEC file import/export | Low | Medium | **P3** |
+| ~~NEC file import/export~~ | ~~Low~~ | ~~Medium~~ | ~~**P3 ✅**~~ |
 | Near-field calculation | Low | Medium | **P4** |
 | Mutual coupling | Low | Medium | **P4** |
 | Batch simulation | Low | Medium | **P4** |
@@ -297,7 +305,7 @@ Interactive mode where small parameter changes produce instant feedback.
 | All plotting | `matplotlib` (add to dependencies) |
 | Multi-parameter optimizer | `scipy` (add to dependencies) |
 | Smith chart | `matplotlib` + custom polar projection |
-| NEC file import | NEC2 card format parser (custom) |
+| ~~NEC file import~~ | ~~NEC2 card format parser (custom)~~ ✅ Implemented |
 | Near-field | PyNEC `ne_card()` / `nh_card()` support |
 | Terrain | Multiple ground model support in PyNEC |
 
@@ -307,10 +315,11 @@ Interactive mode where small parameter changes produce instant feedback.
 
 | Version | Features |
 |---------|----------|
-| v0.2.0 | Session persistence (save/load/list designs) |
+| v0.1.0 | Core simulation (create, simulate, pattern, impedance) ✅ |
+| v0.2.0 | Session persistence (save/load), NEC import/export ✅ |
 | v0.3.0 | Beamwidth, antenna summary, plotting (pattern + SWR) |
 | v0.4.0 | Single-parameter optimizer, antenna templates |
 | v0.5.0 | Matching network, current distribution, efficiency, transmission line |
 | v0.6.0 | Multi-parameter optimizer, bandwidth optimizer, stacking, comparison |
-| v0.7.0 | NEC import/export, batch simulation, report generation |
+| v0.7.0 | Batch simulation, report generation |
 | v1.0.0 | Near-field, mutual coupling, terrain, real-time tuning |

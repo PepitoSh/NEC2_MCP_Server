@@ -46,7 +46,9 @@ Add this to your MCP client configuration (e.g., `.kiro/settings/mcp.json`, Clau
         "create_antenna_model",
         "run_simulation",
         "get_radiation_pattern",
-        "get_impedance"
+        "get_impedance",
+        "save_model",
+        "load_model"
       ]
     }
   }
@@ -55,7 +57,7 @@ Add this to your MCP client configuration (e.g., `.kiro/settings/mcp.json`, Clau
 
 ## Tools API Reference
 
-The server exposes four tools. All responses use a consistent envelope:
+The server exposes six tools. All responses use a consistent envelope:
 
 ```json
 {"success": true, "data": { ... }}
@@ -189,18 +191,75 @@ Retrieve feed-point impedance, SWR, and bandwidth data.
 
 ---
 
+### `save_model`
+
+Save the current antenna model in native JSON or NEC2 card deck format.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `format` | string | Yes | `"native"` (JSON for DB/RAG) or `"nec"` (NEC2 card deck) |
+| `metadata` | object | Conditional | Required for native format unless metadata is already stored from a previous load. Object with `name`, `description`, `tags`. |
+| `comments` | array | No | Comment strings for NEC format (max 20, each max 76 chars) |
+
+**Metadata object (for native format):**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Model name (1–200 characters) |
+| `description` | string | Model description (1–2000 characters) |
+| `tags` | array of string | 1–20 tags, each 1–50 characters |
+
+**Returns:** `{"content": "..."}` — the serialized model as a string (JSON or NEC card deck).
+
+**Notes:**
+- Native format includes simulation results (impedance, radiation patterns) if available
+- NEC format produces EZNEC Pro2+ v7.0-compatible .nec files
+- The server does not persist anything to disk — the consuming application manages storage
+
+**Prerequisite:** `create_antenna_model` must be called first.
+
+---
+
+### `load_model`
+
+Load an antenna model from native JSON or NEC2 card deck format.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `format` | string | Yes | `"native"` or `"nec"` |
+| `content` | string | Yes | The serialized model content to parse (max 5MB native, 1MB NEC) |
+
+**Returns:** Model metadata (wire count, source count, load count, ground type, total segments).
+
+**Behavior:**
+- Replaces any existing model (atomic state replacement)
+- Native format: restores simulation results if present in the document; stores metadata for future `save_model` calls
+- NEC format: clears simulation results; stores comments from CM cards
+- On failure: existing model and results are preserved unchanged
+
+**Prerequisite:** None — can be called at any time.
+
+---
+
 ## Workflow
 
-The tools must be called in order:
+The typical workflow is:
 
 ```
 1. create_antenna_model  →  defines geometry
+   — OR —
+   load_model            →  loads from saved content (native JSON or .nec file)
 2. run_simulation        →  solves at frequencies
 3. get_impedance         →  impedance / SWR results
    get_radiation_pattern →  far-field gain results
+4. save_model            →  serialize for storage or export (optional)
 ```
 
-Steps 3 and 4 can be called in any order or repeated. Calling `create_antenna_model` again replaces the current model and clears all results.
+Steps 3 and 4 can be called in any order or repeated. Calling `create_antenna_model` or `load_model` again replaces the current model and clears all results (unless loading native format with embedded results).
 
 ## Units
 
@@ -234,11 +293,16 @@ All errors return `{"success": false, "error": "..."}` with a human-readable mes
 
 | Error | Cause |
 |-------|-------|
-| "No antenna model exists" | `run_simulation` called before `create_antenna_model` |
+| "No antenna model exists" | `run_simulation` or `save_model` called before `create_antenna_model` |
 | "No simulation results available" | `get_impedance`/`get_radiation_pattern` called before `run_simulation` |
 | "wire_index out of range" | Source or load references a wire that doesn't exist |
 | "segment_index exceeds wire's segment count" | Source or load references a segment beyond the wire's length |
 | "Exactly one of single_mhz, list_mhz, or sweep must be provided" | Zero or multiple frequency specs given |
+| "Metadata required: no metadata provided and none stored in state" | `save_model` native without metadata and no prior load |
+| "Content exceeds maximum size" | `load_model` content exceeds 5MB (native) or 1MB (NEC) |
+| "JSON parsing error: ..." | `load_model` native with malformed JSON |
+| "Unsupported schema version: ..." | `load_model` native with unknown version |
+| "NEC parsing errors: [...]" | `load_model` NEC with invalid card deck |
 
 ## Session Model
 
@@ -246,7 +310,9 @@ The server is **stateful** — it holds one antenna model and one set of simulat
 
 - Each client session should have its own server process
 - State is lost when the process exits
-- Calling `create_antenna_model` replaces any existing model and clears results
+- Calling `create_antenna_model` or `load_model` replaces any existing model
+- `load_model` with native format can restore previous simulation results
+- The server never writes to disk — the consuming application manages persistence
 
 For multi-user deployments, spawn one `python -m nec2_mcp_server` process per active session.
 

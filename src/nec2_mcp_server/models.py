@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, StrictInt, StrictFloat, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictInt, StrictFloat, field_validator, model_validator
 
 
 # =============================================================================
@@ -510,6 +510,99 @@ class GetImpedanceInput(BaseModel):
                     f"reference_impedance must be positive, got {v}"
                 )
         return v
+
+
+# =============================================================================
+# Task 2.1: Native metadata input model for save/load
+# Requirements: native format metadata validation
+# =============================================================================
+
+
+class NativeMetadataInput(BaseModel):
+    """Metadata for native format save operations.
+
+    name must be 1-200 characters. description must be 1-2000 characters.
+    tags must have 1-20 items, each 1-50 characters.
+    """
+
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=2000)
+    tags: List[str]
+
+    @field_validator("tags")
+    @classmethod
+    def tags_must_be_valid(cls, v: List[str]) -> List[str]:
+        if len(v) < 1:
+            raise ValueError("At least 1 tag is required, got 0")
+        if len(v) > 20:
+            raise ValueError(f"Maximum 20 tags allowed, got {len(v)}")
+        for i, tag in enumerate(v):
+            if len(tag) < 1:
+                raise ValueError(f"Tag at index {i} must not be empty")
+            if len(tag) > 50:
+                raise ValueError(
+                    f"Tag at index {i} must be at most 50 characters, got {len(tag)}"
+                )
+        return v
+
+
+# =============================================================================
+# Task 2.2: Save model input validation
+# Requirements: save_model format selection and optional parameters
+# =============================================================================
+
+
+class SaveModelInput(BaseModel):
+    """Input validation for save_model tool.
+
+    format selects the output format: "native" (JSON) or "nec" (card deck).
+    metadata is used when format="native" to provide name/description/tags.
+    comments is used when format="nec" to add CM cards (max 20 items, each max 76 chars).
+    """
+
+    format: Literal["native", "nec"]
+    metadata: Optional[NativeMetadataInput] = None
+    comments: Optional[List[str]] = None
+
+    @field_validator("comments")
+    @classmethod
+    def comments_must_be_valid(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return v
+        if len(v) > 20:
+            raise ValueError(f"Maximum 20 comments allowed, got {len(v)}")
+        for i, comment in enumerate(v):
+            if len(comment) > 76:
+                raise ValueError(
+                    f"Comment at index {i} must be at most 76 characters, got {len(comment)}"
+                )
+        return v
+
+
+# =============================================================================
+# Task 2.3: Load model input validation
+# Requirements: load_model format selection and content size validation
+# =============================================================================
+
+
+class LoadModelInput(BaseModel):
+    """Input validation for load_model tool.
+
+    format selects the input format: "native" (JSON) or "nec" (card deck).
+    content is the string to parse. Max size depends on format:
+      - native: 5,000,000 characters
+      - nec: 1,000,000 characters
+    """
+
+    format: Literal["native", "nec"]
+    content: str
+
+    @model_validator(mode="after")
+    def content_size_must_be_within_limit(self) -> "LoadModelInput":
+        max_size = 5_000_000 if self.format == "native" else 1_000_000
+        if len(self.content) > max_size:
+            raise ValueError("Content exceeds maximum size")
+        return self
 
 
 # =============================================================================

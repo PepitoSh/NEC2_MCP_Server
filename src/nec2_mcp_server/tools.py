@@ -20,6 +20,8 @@ from .models import (
     FrequencySpec,
     GetImpedanceInput,
     GetRadiationPatternInput,
+    LoadModelInput,
+    SaveModelInput,
 )
 from .response import error_response
 from .state import ServerState
@@ -148,3 +150,58 @@ def get_impedance(**kwargs) -> dict:
         return model_manager.get_impedance(validated_input, _state)
     except Exception as e:
         return error_response(f"NEC2 solver error: {str(e)}")
+
+
+def save_model(**kwargs) -> dict:
+    """Handle the save_model tool call.
+
+    Checks that an antenna model exists, validates input against SaveModelInput,
+    then delegates to model_manager.save_model.
+
+    Returns:
+        A response dict with success/error envelope.
+    """
+    if not _state.has_model():
+        return error_response("No antenna model exists. Call create_antenna_model first.")
+
+    try:
+        validated_input = SaveModelInput(**kwargs)
+    except ValidationError as e:
+        return error_response(str(e))
+    except Exception as e:
+        return error_response(f"Invalid input: {str(e)}")
+
+    try:
+        return model_manager.save_model(validated_input, _state)
+    except Exception as e:
+        return error_response(f"Save error: {str(e)}")
+
+
+def load_model(**kwargs) -> dict:
+    """Handle the load_model tool call.
+
+    Pre-checks content size before Pydantic parsing for efficiency,
+    validates input against LoadModelInput, then delegates to
+    model_manager.load_model.
+
+    Returns:
+        A response dict with success/error envelope.
+    """
+    # Pre-check content size before Pydantic parsing for efficiency
+    content = kwargs.get("content", "")
+    format_val = kwargs.get("format", "")
+    max_size = 5_000_000 if format_val == "native" else 1_000_000
+    if len(content) > max_size:
+        return error_response("Content exceeds maximum size")
+
+    try:
+        validated_input = LoadModelInput(**kwargs)
+    except ValidationError as e:
+        return error_response(str(e))
+    except Exception as e:
+        return error_response(f"Invalid input: {str(e)}")
+
+    try:
+        return model_manager.load_model(validated_input, _state)
+    except Exception as e:
+        return error_response(f"Load error: {str(e)}")

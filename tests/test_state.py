@@ -151,3 +151,51 @@ class TestLifecycleScenarios:
         state.replace_model("ctx_2", "meta_2")
         assert state.has_model() is True
         assert state.has_results() is False
+
+
+class TestModelInputField:
+    """Tests for model_input field on ServerState."""
+
+    def test_model_input_defaults_to_none_on_fresh_state(self):
+        state = ServerState()
+        assert state.model_input is None
+
+    def test_replace_model_stores_model_input(self):
+        state = ServerState()
+        mock_input = {"wires": [], "sources": []}
+        state.replace_model("ctx", "meta", model_input=mock_input)
+        assert state.model_input == mock_input
+
+    def test_replace_model_without_model_input_sets_none(self):
+        state = ServerState()
+        state.model_input = "previous_input"
+        state.replace_model("ctx", "meta")
+        assert state.model_input is None
+
+
+class TestNativeMetadataField:
+    """Tests for native_metadata field on ServerState."""
+
+    def test_native_metadata_defaults_to_none_on_fresh_state(self):
+        state = ServerState()
+        assert state.native_metadata is None
+
+    def test_replace_model_clears_native_metadata(self):
+        state = ServerState()
+        state.native_metadata = {"name": "test", "description": "desc", "tags": ["a"]}
+        state.replace_model("ctx", "meta")
+        assert state.native_metadata is None
+
+
+class TestCommentsField:
+    """Tests for comments field on ServerState."""
+
+    def test_comments_defaults_to_none_on_fresh_state(self):
+        state = ServerState()
+        assert state.comments is None
+
+    def test_replace_model_clears_comments(self):
+        state = ServerState()
+        state.comments = ["CM comment line 1", "CM comment line 2"]
+        state.replace_model("ctx", "meta")
+        assert state.comments is None

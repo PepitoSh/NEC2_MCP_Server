@@ -9,6 +9,8 @@ An MCP (Model Context Protocol) server that wraps the NEC2 electromagnetic simul
 - **Radiation patterns** — Far-field gain in dBi with configurable angular resolution
 - **Impedance & SWR** — Complex impedance, SWR vs frequency, 2:1 bandwidth calculation
 - **Ground models** — Free space, perfect ground, or real (Sommerfeld-Norton) ground
+- **Save/Load models** — Serialize to native JSON (for DB/RAG) or NEC2 card deck (.nec files)
+- **EZNEC compatibility** — Exported .nec files open in EZNEC Pro2+ v7.0 without errors
 - **MCP integration** — Runs over stdio transport, compatible with any MCP client (Kiro, Claude Desktop, etc.)
 
 ## Tools
@@ -19,6 +21,8 @@ An MCP (Model Context Protocol) server that wraps the NEC2 electromagnetic simul
 | `run_simulation` | Execute NEC2 solver at specified frequencies, returns impedance data |
 | `get_radiation_pattern` | Retrieve far-field gain pattern (dBi vs angle) |
 | `get_impedance` | Retrieve impedance, SWR, min-SWR frequency, and bandwidth |
+| `save_model` | Save model to native JSON or NEC2 card deck format |
+| `load_model` | Load model from native JSON or NEC2 card deck format |
 
 ## Prerequisites
 
@@ -81,7 +85,9 @@ Add to your workspace `.kiro/settings/mcp.json`:
         "create_antenna_model",
         "run_simulation",
         "get_radiation_pattern",
-        "get_impedance"
+        "get_impedance",
+        "save_model",
+        "load_model"
       ]
     }
   }
@@ -92,6 +98,8 @@ Then ask Kiro things like:
 - "Simulate a half-wave dipole at 146 MHz and show me the impedance"
 - "Create a 20m band dipole 6m above average ground and sweep the SWR"
 - "What's the radiation pattern of a quarter-wave vertical on 40m?"
+- "Save this antenna design as a .nec file"
+- "Load this NEC file and run a simulation"
 
 ### Example: 20m Band Dipole
 
@@ -122,22 +130,41 @@ src/nec2_mcp_server/
 ├── __main__.py          # Entry point for python -m
 ├── server.py            # FastMCP server, tool registration, startup check
 ├── tools.py             # Tool handler functions (validation → delegation)
-├── model_manager.py     # PyNEC API translation, simulation logic
+├── model_manager.py     # PyNEC API translation, simulation logic, save/load orchestration
 ├── models.py            # Pydantic validation models + domain dataclasses
 ├── state.py             # Server state management (single model lifecycle)
-└── response.py          # JSON response envelope utilities
+├── response.py          # JSON response envelope utilities
+├── native_serializer.py # Native JSON format serialization/deserialization
+├── nec_formatter.py     # NEC2 card deck output (Fortran-style fixed-column)
+└── nec_parser.py        # NEC2 card deck parser (tolerant, batch error reporting)
 
 tests/
-├── conftest.py              # Hypothesis profiles, antenna model fixtures
-├── test_validation.py       # Property tests: wire, reference, ground, frequency validation
-├── test_frequency_spec.py   # Property tests: frequency point generation
-├── test_swr_math.py         # Property tests: SWR formula, min-SWR, bandwidth
-├── test_radiation_pattern.py # Property tests: angular range, max gain, F/B ratio
-├── test_state_machine.py    # Property tests: model lifecycle state machine
-├── test_response_format.py  # Property tests: response envelope, output schema
-├── test_integration.py      # End-to-end tests with real PyNEC
-├── test_models_smoke.py     # Unit tests for all Pydantic models
-└── test_state.py            # Unit tests for ServerState
+├── conftest.py                  # Hypothesis profiles, antenna model fixtures
+├── test_validation.py           # Property tests: wire, reference, ground, frequency validation
+├── test_frequency_spec.py       # Property tests: frequency point generation
+├── test_swr_math.py             # Property tests: SWR formula, min-SWR, bandwidth
+├── test_radiation_pattern.py    # Property tests: angular range, max gain, F/B ratio
+├── test_state_machine.py        # Property tests: model lifecycle state machine
+├── test_response_format.py      # Property tests: response envelope, output schema
+├── test_integration.py          # End-to-end tests with real PyNEC
+├── test_models_smoke.py         # Unit tests for all Pydantic models
+├── test_state.py                # Unit tests for ServerState
+├── test_native_metadata_input.py # Unit tests for NativeMetadataInput validation
+├── test_models_save_load.py     # Unit tests for SaveModelInput/LoadModelInput
+├── test_native_serializer.py    # Unit tests for native JSON serializer
+├── test_nec_formatter.py        # Unit tests for NEC card deck formatter
+├── test_nec_parser.py           # Unit tests for NEC card deck parser
+├── test_model_manager_save_load.py # Unit tests for save/load orchestration
+├── test_save_load_integration.py   # Integration tests for save/load workflow
+├── test_pbt_native_roundtrip.py    # Property: native format round-trip fidelity
+├── test_pbt_nec_roundtrip.py       # Property: NEC format round-trip fidelity
+├── test_pbt_schema_conformance.py  # Property: native schema conformance
+├── test_pbt_metadata.py            # Property: metadata validation & auto-fill
+├── test_pbt_nec_structure.py       # Property: NEC formatter structural validity
+├── test_pbt_parser_tolerance.py    # Property: parser tolerates format variations
+├── test_pbt_error_collection.py    # Property: parser collects all errors
+├── test_pbt_state_preservation.py  # Property: load failure preserves state
+└── test_pbt_context_rebuild.py     # Property: load native rebuilds context
 ```
 
 ## Testing
@@ -156,7 +183,7 @@ python -m pytest tests/ --cov=nec2_mcp_server --cov-report=term-missing
 python -m pytest tests/ --hypothesis-profile=ci
 ```
 
-**Test suite: 140 tests** (48 property-based + 92 unit/integration), covering all 15 correctness properties from the design specification.
+**Test suite: 315 tests** (57 property-based + 258 unit/integration), covering all 24 correctness properties from the design specifications.
 
 ## Response Format
 
@@ -184,7 +211,7 @@ All tool responses use a consistent JSON envelope:
 - **Validation**: Pydantic v2 with field validators and model validators
 - **Testing**: Hypothesis property-based testing + pytest
 - **Transport**: stdio (JSON-RPC over stdin/stdout)
-- **State model**: Single antenna model in memory, replaced on each `create_antenna_model` call
+- **State model**: Single antenna model in memory, replaced on each `create_antenna_model` or `load_model` call
 
 ## License
 

@@ -7,7 +7,10 @@ Enforces lifecycle rules: replacing a model clears previous simulation results.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from nec2_mcp_server.models import CreateAntennaModelInput
 
 
 @dataclass
@@ -34,6 +37,15 @@ class ServerState:
     rp_call_count: int = field(default=0)
     """Tracks the number of rp_card calls made on the current context for index tracking."""
 
+    model_input: Optional[CreateAntennaModelInput] = field(default=None)
+    """Stores the validated model input for serialization by save_model."""
+
+    native_metadata: Optional[dict] = field(default=None)
+    """Stores metadata from native load/save (name, description, tags)."""
+
+    comments: Optional[list[str]] = field(default=None)
+    """Stores comments from NEC import."""
+
     def has_model(self) -> bool:
         """Return True if an antenna model is currently loaded."""
         return self.context is not None
@@ -42,17 +54,21 @@ class ServerState:
         """Return True if simulation results are available for querying."""
         return self.simulation_results is not None
 
-    def replace_model(self, ctx: Any, metadata: Any) -> None:
+    def replace_model(self, ctx: Any, metadata: Any, model_input: Optional[CreateAntennaModelInput] = None) -> None:
         """Replace the current model with a new one, discarding previous results.
 
         Args:
             ctx: The new PyNEC nec_context object.
             metadata: The new ModelMetadata describing the antenna model.
+            model_input: Optional validated CreateAntennaModelInput for serialization.
         """
         self.context = ctx
         self.model_metadata = metadata
         self.simulation_results = None
         self.rp_call_count = 0
+        self.model_input = model_input
+        self.native_metadata = None
+        self.comments = None
 
     def store_results(self, results: Any) -> None:
         """Store simulation results from a completed simulation run.

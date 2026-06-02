@@ -18,11 +18,17 @@ from .models import (
     GetImpedanceInput,
     GetRadiationPatternInput,
     ImpedancePoint,
+    LoadModelInput,
     ModelMetadata,
+    NativeMetadataInput,
     RadiationPatternData,
     RadiationPatternPoint,
+    SaveModelInput,
     SimulationResults,
 )
+from .native_serializer import deserialize_native, NativeFormatError, serialize_native
+from .nec_formatter import format_nec_deck
+from .nec_parser import parse_nec_deck, NecParseError
 from .response import error_response, success_response
 from .state import ServerState
 
@@ -132,7 +138,7 @@ def create_model(input: CreateAntennaModelInput, state: ServerState) -> dict:
         )
 
         # Store in server state (clears previous results)
-        state.replace_model(context, metadata)
+        state.replace_model(context, metadata, model_input=input)
 
         return success_response({
             "message": "Antenna model created successfully.",
@@ -644,3 +650,160 @@ def _compute_bandwidth(
         "lower_mhz": lower_mhz,
         "upper_mhz": upper_mhz,
     }
+
+
+# =============================================================================
+# Task 6.1: Save model
+# Requirements: 1.1, 1.8, 3.1, 3.7, 8.1, 8.3, 8.4, 8.7, 8.8
+# =============================================================================
+
+
+def save_model(validated_input: SaveModelInput, state: ServerState) -> dict:
+    """Save the current antenna model in native JSON or NEC card deck format.
+
+    For native format: resolves metadata (explicit param > state > error),
+    delegates to serialize_native(), stores metadata in state, returns content.
+    For NEC format: delegates to format_nec_deck(), returns content.
+
+    Args:
+        validated_input: Validated save parameters (format, metadata, comments).
+        state: Server state containing the current model and results.
+
+    Returns:
+        A success_response with serialized content, or an error_response.
+    """
+    # Belt-and-suspenders: check model exists
+    if not state.has_model():
+        return error_response("No antenna model exists")
+
+    if validated_input.format == "native":
+        # Resolve metadata: explicit param > state.native_metadata > error
+        metadata = validated_input.metadata
+        if metadata is None:
+            if state.native_metadata is not None:
+                # Reconstruct NativeMetadataInput from stored dict
+                metadata = NativeMetadataInput(**state.native_metadata)
+            else:
+                return error_response(
+                    "Metadata required: no metadata provided and none stored in state"
+                )
+
+        # Serialize
+        content = serialize_native(
+            state.model_input, metadata, state.simulation_results
+        )
+
+        # Store metadata in state for future saves
+        state.native_metadata = {
+            "name": metadata.name,
+            "description": metadata.description,
+            "tags": list(metadata.tags),
+        }
+
+        return success_response({"content": content})
+
+    elif validated_input.format == "nec":
+        # NEC format
+        content = format_nec_deck(
+            state.model_input, state.simulation_results, validated_input.comments
+        )
+        return success_response({"content": content})
+
+    # Should not be reachable due to Pydantic validation
+    return error_response(f"Unsupported format: {validated_input.format}")
+
+
+# =============================================================================
+# Task 6.2: Load model
+# Requirements: 1.1, 1.8, 3.1, 3.7, 8.1, 8.5, 8.6, 8.7, 8.8
+# =============================================================================
+
+
+def load_model(validated_input: LoadModelInput, state: ServerState) -> dict:
+    """Load an antenna model from native JSON or NEC format.
+
+    Atomic state replacement: only modifies state after ALL validation passes.
+    On any error, state is preserved unchanged.
+
+    Args:
+        validated_input: Validated load parameters (format and content string).
+        state: Server state to load the model into.
+
+    Returns:
+        A success_response with model summary, or an error_response on failure.
+    """
+    if validated_input.format == "native":
+        # Step 1: Parse and validate the document
+        try:
+            document = deserialize_native(validated_input.content)
+        except NativeFormatError as e:
+            if e.is_json_error:
+                return error_response(f"JSON parsing error: {e.message}")
+            return error_response(e.message)
+
+        # Step 2: Rebuild PyNEC context using same logic as create_model
+        model_input = document.model_input
+        result = create_model(model_input, state)  # This replaces the model
+        if not result.get("success"):
+            return result
+
+        # Step 3: Restore simulation results if present
+        if document.simulation is not None:
+            state.simulation_results = document.simulation
+
+        # Step 4: Store metadata in state
+        state.native_metadata = document.metadata
+        state.comments = None  # Native load clears NEC comments
+
+        # Build response metadata
+        response_data = {
+            "message": "Model loaded successfully.",
+            "wire_count": len(model_input.wires),
+            "source_count": len(model_input.sources),
+            "load_count": len(model_input.loads) if model_input.loads else 0,
+            "ground_type": model_input.ground.type if model_input.ground else "free_space",
+            "total_segments": sum(w.segments for w in model_input.wires),
+            "metadata": document.metadata,
+        }
+        return success_response(response_data)
+
+    elif validated_input.format == "nec":
+        # Step 1: Parse the NEC card deck
+        try:
+            parsed = parse_nec_deck(validated_input.content)
+        except NecParseError as e:
+            return error_response(f"NEC parsing errors: {e.errors}")
+
+        # Step 2: Build CreateAntennaModelInput from parsed data
+        model_input = CreateAntennaModelInput(
+            wires=parsed.wires,
+            sources=parsed.sources,
+            loads=parsed.loads if parsed.loads else None,
+            ground=parsed.ground,
+        )
+
+        # Step 3: Rebuild PyNEC context
+        result = create_model(model_input, state)
+        if not result.get("success"):
+            return result
+
+        # Step 4: Clear simulation results (NEC import doesn't have them)
+        state.simulation_results = None
+
+        # Step 5: Store comments
+        state.comments = parsed.comments if parsed.comments else None
+        state.native_metadata = None  # NEC load clears native metadata
+
+        # Build response
+        response_data = {
+            "message": "Model loaded successfully.",
+            "wire_count": len(model_input.wires),
+            "source_count": len(model_input.sources),
+            "load_count": len(model_input.loads) if model_input.loads else 0,
+            "ground_type": model_input.ground.type if model_input.ground else "free_space",
+            "total_segments": sum(w.segments for w in model_input.wires),
+        }
+        return success_response(response_data)
+
+    # Should not be reachable due to Pydantic validation
+    return error_response(f"Unsupported format: {validated_input.format}")

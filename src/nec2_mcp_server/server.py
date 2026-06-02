@@ -156,6 +156,54 @@ def get_impedance(
     return tools.get_impedance(**kwargs)
 
 
+@mcp.tool()
+def save_model(
+    format: str,
+    metadata: Optional[dict] = None,
+    comments: Optional[List[str]] = None,
+) -> dict:
+    """Save the current antenna model in the specified format.
+
+    Serializes the current model to either native JSON format (for database storage)
+    or NEC2 card deck format (for use with external tools like EZNEC).
+
+    Args:
+        format: Output format - "native" for JSON or "nec" for NEC2 card deck.
+        metadata: Required for native format (unless previously stored). Object with
+                  name (str), description (str), and tags (list of strings).
+        comments: Optional comments for NEC format. List of up to 20 strings,
+                  each at most 76 characters.
+
+    Returns:
+        Response envelope with serialized content or error.
+    """
+    kwargs: dict = {"format": format}
+    if metadata is not None:
+        kwargs["metadata"] = metadata
+    if comments is not None:
+        kwargs["comments"] = comments
+    return tools.save_model(**kwargs)
+
+
+@mcp.tool()
+def load_model(format: str, content: str) -> dict:
+    """Load an antenna model from the specified format.
+
+    Parses the content and creates a new antenna model, replacing any existing model.
+    For native format, simulation results are restored if present.
+    For NEC format, previous simulation results are cleared.
+
+    Args:
+        format: Input format - "native" for JSON or "nec" for NEC2 card deck.
+        content: The serialized model content to parse. Maximum 5,000,000 characters
+                 for native format, 1,000,000 for NEC format.
+
+    Returns:
+        Response envelope with model metadata or error.
+    """
+    return tools.load_model(format=format, content=content)
+
+
 # ---------------------------------------------------------------------------
 # Entry point for stdio transport (Requirement 5.1)
 # ---------------------------------------------------------------------------
