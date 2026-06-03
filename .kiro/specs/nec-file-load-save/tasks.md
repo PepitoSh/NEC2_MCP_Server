@@ -23,8 +23,8 @@ This plan implements the `save_model` and `load_model` MCP tools supporting nati
   - [x] 3.3 Write unit tests in `tests/test_native_serializer.py` covering: serialization with/without simulation results, deserialization round-trip, malformed JSON error, unsupported schema_version error, invalid model data error, SWR computation correctness, radiation pattern keying.
 
 - [x] 4. Implement NEC formatter module
-  - [x] 4.1 Create `src/nec2_mcp_server/nec_formatter.py` with `format_nec_deck(model_input, simulation_results, comments)`. Produce cards in order: CM/CE, GW, GE, GN, LD, EX, FR, RP, EN. Fortran-style fixed-column format. GW=82 chars, others ≤80. Float fields E10.5 scientific notation. Integer fields I5 right-justified. GN uses -1 for free_space. LD uses type 4. FR only emitted for linear sweep.
-  - [x] 4.2 Write unit tests in `tests/test_nec_formatter.py` covering: dipole output, card ordering, GW line length=82, other lines ≤80, EN card, CM/CE with/without comments, GN variants, LD type 4, EX tag conversion, FR/RP emission.
+  - [x] 4.1 Create `src/nec2_mcp_server/nec_formatter.py` with `format_nec_deck(model_input, simulation_results, comments)`. Produce cards in order: CM/CE, GW, GE, GN, LD, EX, FR, RP, EN. Fixed-column format with 12-character E-notation float fields and I5 integer fields. GW=96 chars (2+2×5+7×12), others ≤80. GE uses 0 for free_space ground flag. LD uses type 4. FR only emitted for linear sweep. RP always emitted with default parameters (37 theta, 73 phi, 5° steps).
+  - [x] 4.2 Write unit tests in `tests/test_nec_formatter.py` covering: dipole output, card ordering (including RP before EN), GW line length=96, other lines ≤80, EN card, CM/CE with/without comments, GN variants, LD type 4, EX tag conversion, FR/RP emission.
 
 - [x] 5. Implement NEC parser module
   - [x] 5.1 Create `src/nec2_mcp_server/nec_parser.py` with `parse_nec_deck(content) -> ParsedNecModel`. Define `ParsedNecModel` dataclass and `NecParseError` exception. First pass: parse GW, EX, LD, GN, CM/CE cards. Tolerate mixed delimiters, case, whitespace, blank lines. Ignore EN/FR/RP.
@@ -54,7 +54,7 @@ This plan implements the `save_model` and `load_model` MCP tools supporting nati
   - [x] 11.1 Create `tests/test_pbt_metadata.py` with property tests: (a) invalid metadata causes validation error; (b) state with stored metadata allows save_model without explicit metadata. Min 100 examples.
 
 - [x] 12. Property test: NEC formatter structural validity (Property 5)
-  - [x] 12.1 Create `tests/test_pbt_nec_structure.py` with property test: formatted NEC deck has correct card order, scientific notation floats with ≥5 decimals, integer fields without decimals, GW lines exactly 82 chars, other lines ≤80 chars. Min 100 examples.
+  - [x] 12.1 Create `tests/test_pbt_nec_structure.py` with property test: formatted NEC deck has correct card order (including RP before EN), scientific notation floats with ≥5 decimals, integer fields without decimals, GW lines exactly 96 chars (12-char E fields), other lines ≤80 chars. Min 100 examples.
 
 - [x] 13. Property test: NEC parser format tolerance (Property 6)
   - [x] 13.1 Create `tests/test_pbt_parser_tolerance.py` with strategy applying random format variations (delimiters, case, whitespace, blank lines, EN/FR/RP cards) to valid NEC decks. Property: parser produces equivalent model regardless of variations. Min 100 examples.
@@ -88,7 +88,9 @@ Task 1 (state extension) must come first. Task 2 (models) depends on Task 1. Tas
 ## Notes
 
 - All property tests use Hypothesis with minimum 100 examples per the design document's testing strategy.
-- GN card uses -1 for free_space (matching existing `create_model` logic), not 0.
+- GN card uses 0 for free_space ground flag in GE card (GN card is not emitted for free_space).
+- Float fields use 12-character E-notation format (E12.5). GW lines are 96 characters total.
+- RP card is always emitted with default parameters (0-180° elevation in 5° steps, 0-360° azimuth in 5° steps).
 - LD card formatter uses type 4 (NEC2 file format for series RLC); PyNEC API uses type 0 internally.
 - NEC parser rejects duplicate wire tags as a cross-reference validation error.
 - Content size validation uses `len()` pre-check before Pydantic parsing for efficiency.

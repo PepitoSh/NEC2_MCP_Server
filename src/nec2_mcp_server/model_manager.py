@@ -360,8 +360,9 @@ def get_radiation_pattern(
             el_step = 5.0
 
         # Calculate number of theta (elevation) and phi (azimuth) points
-        n_theta = math.ceil((el_stop - el_start) / el_step) + 1
-        n_phi = math.ceil((az_stop - az_start) / az_step) + 1
+        # Use floor + 1 to avoid overshooting the stop angle
+        n_theta = int((el_stop - el_start) / el_step) + 1
+        n_phi = int((az_stop - az_start) / az_step) + 1
 
         # Re-run simulation at the specific frequency to get radiation pattern
         context.fr_card(0, 1, selected_freq, 0)
@@ -427,6 +428,10 @@ def get_radiation_pattern(
             for phi_idx in range(n_phi):
                 elevation = el_start + theta_idx * el_step
                 azimuth = az_start + phi_idx * az_step
+
+                # Clamp to requested bounds to prevent floating-point overshoot
+                elevation = min(elevation, el_stop)
+                azimuth = min(azimuth, az_stop)
 
                 # Flat array: index = theta_idx * n_phi + phi_idx
                 flat_idx = theta_idx * n_phi + phi_idx

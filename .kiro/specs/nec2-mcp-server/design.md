@@ -370,7 +370,7 @@ class RadiationPatternData:
 
 ### Property 7: Angular range produces correct angle combinations
 
-*For any* valid angular range specification (azimuth 0–360°, elevation 0–180°, step ≥ 1°), the radiation pattern output SHALL contain exactly one data point for each (azimuth, elevation) combination in the Cartesian product of the specified ranges, and the total count SHALL equal ceil((az_stop - az_start)/az_step + 1) × ceil((el_stop - el_start)/el_step + 1).
+*For any* valid angular range specification (azimuth 0–360°, elevation 0–180°, step ≥ 1°), the radiation pattern output SHALL contain data points within the specified range, with the total count equal to floor((az_stop - az_start)/az_step + 1) × floor((el_stop - el_start)/el_step + 1). All reported elevation values SHALL be ≤ el_stop and all reported azimuth values SHALL be ≤ az_stop.
 
 **Validates: Requirements 3.2**
 

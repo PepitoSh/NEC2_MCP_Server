@@ -173,10 +173,10 @@ def test_nec_formatter_structural_validity(data):
     """Property 5: NEC formatter produces structurally valid card decks.
 
     Verifies:
-    1. Card order: CM/CE < GW < GE < GN < LD < EX < FR < EN
+    1. Card order: CM/CE < GW < GE < GN < LD < EX < FR < RP < EN
     2. Scientific notation: float fields use >=5 decimal places
     3. Integer fields: no decimal points in tag/segment fields
-    4. Non-GW lines <= 80 chars (GW may overflow due to Python E format)
+    4. GW lines <= 96 chars (fixed 12-char E fields), non-GW lines <= 80 chars
     5. EN is last non-empty line
     """
     model_input = data.draw(valid_model_input())
@@ -193,6 +193,7 @@ def test_nec_formatter_structural_validity(data):
         "LD": 5,
         "EX": 6,
         "FR": 7,
+        "RP": 8,
         "EN": 9,
     }
     last_order = -1
@@ -253,9 +254,14 @@ def test_nec_formatter_structural_validity(data):
                     f"GN integer field {i} has decimal: '{field}'"
                 )
 
-    # 4. Non-GW lines <= 80 chars (GW may overflow due to Python's E format)
+    # 4. Line length: GW lines <= 96 chars; non-GW lines <= 80 chars
     for line in lines:
-        if not line.startswith("GW"):
+        if line.startswith("GW"):
+            assert len(line) <= 96, (
+                f"GW line exceeds 96 chars ({len(line)} chars): "
+                f"{line[:50]}..."
+            )
+        else:
             assert len(line) <= 80, (
                 f"Non-GW line exceeds 80 chars ({len(line)} chars): "
                 f"{line[:40]}..."

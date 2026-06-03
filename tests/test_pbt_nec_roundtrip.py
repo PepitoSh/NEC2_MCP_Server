@@ -240,10 +240,13 @@ def test_nec_round_trip_preserves_model(data):
             assert rt.capacitance == pytest.approx(orig.capacitance, abs=1e-9)
 
     # --- Verify ground ---
-    if model_input.ground is None or model_input.ground.type == "free_space":
-        # free_space ground is not emitted as a GN card, so parsed ground should
-        # be None (no GN card present in the output)
+    if model_input.ground is None:
+        # No ground config means no GN card, parser returns None
         assert parsed.ground is None
+    elif model_input.ground.type == "free_space":
+        # free_space is now emitted as GN 0 and parsed back as free_space
+        assert parsed.ground is not None
+        assert parsed.ground.type == "free_space"
     else:
         assert parsed.ground is not None
         # Ground type exactly equal

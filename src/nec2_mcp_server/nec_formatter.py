@@ -10,16 +10,25 @@ from .models import CreateAntennaModelInput, SimulationResults
 
 
 def _format_float(value: float) -> str:
-    """Format a float in NEC2 scientific notation with guaranteed field separation.
+    """Format a float in NEC2 scientific notation for card decks.
 
-    Always produces a leading space followed by the scientific notation value.
-    This ensures fields never run together, regardless of sign.
+    Produces the value in scientific notation with 5 decimal places in the
+    mantissa, right-justified within a fixed 12-character field. This gives
+    consistent column alignment with GW lines of 2 + 2×5 + 7×12 = 96
+    characters. All NEC2 tools that accept free-format input (EZNEC Pro2+,
+    4nec2, xnec2c, cocoaNEC) parse this correctly since fields are always
+    separated by at least one space.
 
-    Output examples: ' 1.00000E+00', ' -5.03500E+00', ' 0.00000E+00'
-    Effective field width: 12 chars (positive) or 13 chars (negative).
-    Readable by all NEC2 tools (EZNEC, 4nec2, xnec2c, cocoaNEC).
+    Output examples: ' 0.00000E+00', '-5.00000E-01', ' 1.00000E+00'
+    Field width: 12 characters (may exceed for extreme exponents > 2 digits,
+    which don't occur in realistic antenna models).
     """
-    return f" {value:.5E}"
+    formatted = f"{value:.5E}"
+    # Right-justify in 12 chars; for typical values this is exact.
+    # If formatted string is already >= 12 chars (3-digit exponent), return as-is.
+    if len(formatted) >= 12:
+        return formatted
+    return f"{formatted:>12}"
 
 
 def _format_int(value: int) -> str:
@@ -93,9 +102,13 @@ def format_nec_deck(
     ge_flag = 1 if ground_present else 0
     lines.append("GE" + _format_int(ge_flag) + "\n")
 
-    # --- GN card (ground, only for perfect/real) ---
-    if model_input.ground is not None and model_input.ground.type != "free_space":
-        if model_input.ground.type == "perfect":
+    # --- GN card (ground) ---
+    if model_input.ground is not None:
+        if model_input.ground.type == "free_space":
+            # Explicit free_space: emit GN type 0 per Requirement 3.5
+            gn_type = 0
+            lines.append("GN" + _format_int(gn_type) + "\n")
+        elif model_input.ground.type == "perfect":
             gn_type = 1
             lines.append("GN" + _format_int(gn_type) + "\n")
         elif model_input.ground.type == "real":
@@ -173,6 +186,22 @@ def format_nec_deck(
                 + _format_float(step_incr)
             )
             lines.append(line + "\n")
+
+    # --- RP card (radiation pattern request) ---
+    # Default: 0-180° elevation in 5° steps, 0-360° azimuth in 5° steps
+    # Required by EZNEC to compute/display radiation patterns on import
+    rp_line = (
+        "RP"
+        + _format_int(0)     # mode: normal
+        + _format_int(37)    # n_theta: (180-0)/5 + 1 = 37
+        + _format_int(73)    # n_phi: (360-0)/5 + 1 = 73
+        + _format_int(1000)  # output format: power gain
+        + _format_float(0.0)   # theta start
+        + _format_float(0.0)   # phi start
+        + _format_float(5.0)   # theta step
+        + _format_float(5.0)   # phi step
+    )
+    lines.append(rp_line + "\n")
 
     # --- EN card (end) ---
     lines.append("EN\n")

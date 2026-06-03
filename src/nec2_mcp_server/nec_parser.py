@@ -357,6 +357,13 @@ def _parse_ex_card(
     if any(v is None for v in [ex_type, tag, segment]):
         return None
 
+    # Only voltage source excitation (type 0) is supported
+    if ex_type != 0:
+        errors.append(
+            f"Line {line_num}: Unsupported EX type {ex_type} (only type 0 voltage source is supported)"
+        )
+        return None
+
     return _RawEX(
         ex_type=ex_type,  # type: ignore[arg-type]
         tag=tag,  # type: ignore[arg-type]
@@ -409,6 +416,21 @@ def _parse_ld_card(
             return None
 
     if any(v is None for v in [ld_type, tag, seg_start, seg_end]):
+        return None
+
+    # Only series RLC impedance (type 4) is supported
+    if ld_type != 4:
+        errors.append(
+            f"Line {line_num}: Unsupported LD type {ld_type} (only type 4 series RLC is supported)"
+        )
+        return None
+
+    # Reject segment ranges — only single-segment loads are supported
+    if seg_end != seg_start:
+        errors.append(
+            f"Line {line_num}: LD card segment range (seg_start={seg_start}, seg_end={seg_end}) "
+            f"is not supported; only single-segment loads (seg_start == seg_end) are allowed"
+        )
         return None
 
     return _RawLD(

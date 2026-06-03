@@ -43,6 +43,12 @@ class WireDefinition(BaseModel):
     def coordinates_must_be_finite(cls, v: float, info) -> float:
         if not math.isfinite(v):
             raise ValueError(f"{info.field_name} must be a finite number, got {v}")
+        # Reject values whose scientific notation would exceed the 12-char
+        # NEC2 field width (3-digit exponents like ±1e100 produce 13+ chars).
+        if abs(v) >= 1e100:
+            raise ValueError(
+                f"{info.field_name} magnitude must be less than 1e100 for NEC2 format compatibility, got {v}"
+            )
         return v
 
     @field_validator("segments")
@@ -65,11 +71,17 @@ class WireDefinition(BaseModel):
 
     @model_validator(mode="after")
     def wire_must_have_nonzero_length(self) -> "WireDefinition":
-        length = math.sqrt(
-            (self.x2 - self.x1) ** 2
-            + (self.y2 - self.y1) ** 2
-            + (self.z2 - self.z1) ** 2
-        )
+        try:
+            length = math.sqrt(
+                (self.x2 - self.x1) ** 2
+                + (self.y2 - self.y1) ** 2
+                + (self.z2 - self.z1) ** 2
+            )
+        except OverflowError:
+            raise ValueError(
+                "Wire coordinate deltas are too large to compute length "
+                "(overflow in Euclidean distance calculation)"
+            )
         if length == 0.0:
             raise ValueError(
                 "Wire must have non-zero length: start and end points are identical"
@@ -305,8 +317,14 @@ class FrequencySweep(BaseModel):
                 f"start_mhz ({self.start_mhz}) must not exceed stop_mhz ({self.stop_mhz})"
             )
         # Calculate number of points: from start to stop inclusive.
-        # Add 1 for the potential extra stop_mhz point when step doesn't land exactly.
-        num_points = int((self.stop_mhz - self.start_mhz) / self.step_mhz) + 1
+        # Guard against overflow when step is tiny relative to range.
+        quotient = (self.stop_mhz - self.start_mhz) / self.step_mhz
+        if not math.isfinite(quotient) or quotient > 1e15:
+            raise ValueError(
+                f"Frequency sweep would produce too many points (step_mhz={self.step_mhz} "
+                f"is too small for range {self.start_mhz}–{self.stop_mhz} MHz), maximum is 1000"
+            )
+        num_points = int(quotient) + 1
         # Check if stop_mhz would be appended as an extra point
         last_step_freq = self.start_mhz + (num_points - 1) * self.step_mhz
         if abs(last_step_freq - self.stop_mhz) > self.step_mhz * 1e-6:

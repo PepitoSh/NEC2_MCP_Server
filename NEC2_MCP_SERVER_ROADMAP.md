@@ -44,30 +44,36 @@ Save and restore antenna models in two formats:
 Compute -3dB beamwidth in principal planes from existing pattern data.
 
 **New tool:** `get_beamwidth`
-- Inputs: frequency, plane (E/H/both), threshold_db (default -3)
+- Inputs: frequency, plane (E/H/both), threshold_db (default 3, positive gain-drop value)
 - Returns: beamwidth_deg, beam_center_deg, directivity_dbi
 - Computes: E-plane (elevation cut at max-gain azimuth), H-plane (azimuth cut at max-gain elevation)
 
 ### 2.2 SWR/Impedance Plotting
 **Effort:** Low
 
-Generate SWR vs frequency and Smith chart plots.
+Generate SWR vs frequency, Smith chart, and impedance vs frequency plots.
 
 **New tool:** `plot_impedance`
-- Inputs: reference impedance, plot type (swr_vs_freq / smith_chart / z_vs_freq)
-- Returns: Base64-encoded PNG image
+- Inputs: reference impedance, plot type (swr_vs_freq / smith_chart / z_vs_freq), format (svg/png)
+- Returns: Base64-encoded SVG image (default) or PNG
+- Default dimensions: 800×600 px
 - Markers for: min SWR, 2:1 bandwidth edges, band limits
+- Axis scales: linear Y (SWR from 1.0, or ohms), linear X (frequency MHz)
+- Architecture: Rendered via PlotRenderer protocol (MatplotlibRenderer)
+- Optional server-level watermark support
 
 ### 2.3 Radiation Pattern Plotting
 **Effort:** Medium
 
-Generate polar and rectangular plot images (PNG) of radiation patterns using matplotlib.
+Generate polar, rectangular, and interactive 3D radiation pattern plots.
 
 **New tool:** `plot_radiation_pattern`
-- Inputs: frequency, plane (E/H/both), plot type (polar/rectangular), image format
-- Returns: Base64-encoded PNG image
-- Supports: azimuth cuts, elevation cuts, 3D surface plots
-- Use cases: Visual pattern inspection, documentation, reports
+- Inputs: frequency, plane (E/H/both), plot type (polar/rectangular/3d_surface), image format (SVG default/PNG for 2D, HTML for 3D)
+- Returns: Base64-encoded SVG/PNG for 2D, self-contained HTML with embedded Plotly.js for 3D
+- Supports: azimuth cuts, elevation cuts, EZNEC-style "balloon" 3D surface
+- 3D: surface radius proportional to linear power gain (10^(dBi/10)), normalized to peak (max=1.0, min=0.01 for nulls), colored by gain magnitude
+- Architecture: All rendering via PlotRenderer protocol (matplotlib for 2D, Plotly for 3D)
+- Plotly is behind a well-defined interface so it can be swapped for alternatives
 
 ### 2.4 Single-Parameter Optimizer
 **Effort:** Medium
@@ -76,20 +82,17 @@ Iteratively adjust one antenna dimension to meet a target.
 
 **New tool:** `optimize_antenna`
 - Inputs: parameter to vary (wire length, height, spacing), target metric (min SWR, max gain, target impedance), frequency, bounds, tolerance
-- Algorithm: Golden section search or Brent's method (no external deps)
-- Returns: optimal parameter value, achieved metric, iteration count
+- Algorithm: Golden section search or Brent's method (no external deps, no scipy)
+- Returns: optimal parameter value, achieved metric, iteration count, convergence status, goal_satisfied (optional, compared against threshold)
+- Accepts optional target threshold for goal satisfaction checking (SWR ≤ X, gain ≥ Y dBi, distance ≤ Z)
+- Leaves model in optimal state after completion
+- Penalty values for failed simulations (search continues past solver errors)
 - Example: "Find dipole length for SWR < 1.5 at 14.175 MHz"
 
-### 2.5 Predefined Antenna Templates
-**Effort:** Medium
+### ~~2.5 Predefined Antenna Templates~~ → Moved to AntennaLab.app
+**Status:** Out of scope for MCP server
 
-Quick-start templates for common antenna types.
-
-**New tool:** `create_from_template`
-- Templates: dipole, inverted-V, vertical, ground_plane, yagi (2/3/5 element), quad, delta_loop, end_fed_half_wave, J-pole, slim_jim, collinear
-- Inputs: template name, design frequency, optional overrides (height, wire diameter, ground type)
-- Returns: creates the model automatically with correct geometry
-- Example: `create_from_template(template="yagi_3el", frequency_mhz=144.0, height_m=10)`
+Templates are a design library concern belonging to the consuming application. The AI agent computes wire coordinates from design formulas stored in the app's knowledgebase and calls `create_antenna_model`. See `ANTENNA_TEMPLATES_SPEC.md` for the specification transferred to AntennaLab.app.
 
 ---
 
@@ -98,12 +101,12 @@ Quick-start templates for common antenna types.
 ### 3.1 Matching Network Design
 **Effort:** Medium
 
-Design L/T/Pi matching networks for the simulated antenna.
+Design L/T/Pi matching networks and baluns/ununs for the simulated antenna.
 
 **New tool:** `design_matching_network`
-- Inputs: antenna impedance (from simulation), target impedance, topology (L/T/Pi/stub), frequency
+- Inputs: antenna impedance (from simulation), target impedance, topology (L/T/Pi/stub/balun/unun), frequency
 - Returns: component values (L, C), network Q, bandwidth, schematic description
-- Supports: series/shunt configurations, stub matching
+- Supports: series/shunt configurations, stub matching, transformer ratios (1:1 choke balun, 4:1 unun, 9:1 unun, arbitrary ratio)
 
 ### 3.2 Current Distribution
 **Effort:** Low
@@ -138,12 +141,13 @@ Compute radiation efficiency accounting for ground losses and load losses.
 ### 3.5 Transmission Line Modeling
 **Effort:** Medium
 
-Model feedline effects on impedance.
+Model feedline effects on impedance (coax, ladder line, open wire).
 
 **New tool:** `add_transmission_line`
-- Inputs: characteristic impedance, length_m, velocity_factor, loss_db_per_100m, frequency
+- Inputs: characteristic impedance (50Ω coax, 75Ω coax, 300Ω ladder, 450Ω open wire, or custom), length_m, velocity_factor, loss_db_per_100m, frequency
 - Returns: impedance at transmitter end, total system SWR, mismatch loss
-- Supports: coax, ladder line, open wire
+- Supports: coax (50/75Ω), ladder line (300/450Ω), open wire, custom Z0
+- Note: Post-simulation analytical transform — does not re-run NEC2
 
 ---
 
@@ -275,11 +279,13 @@ Interactive mode where small parameter changes produce instant feedback.
 |---------|--------|--------|----------|
 | ~~**Session persistence (save/load designs)**~~ | ~~**High**~~ | ~~**Low**~~ | ~~**P0 ✅**~~ |
 | Beamwidth calculation | High | Low | **P1** ⭐ NEXT UP |
-| SWR/impedance plotting | High | Low | **P1** |
-| Radiation pattern plotting | High | Medium | **P1** |
+| SWR/impedance plotting (SVG default) | High | Low | **P1** |
+| Radiation pattern plotting (2D + 3D) | High | Medium | **P1** |
 | Single-parameter optimizer | High | Medium | **P1** |
-| Antenna templates | High | Medium | **P1** |
-| Matching network design | High | Medium | **P2** |
+| PlotRenderer abstraction | High | Low | **P1** |
+| Plot watermarking | Low | Low | **P1** |
+| ~~Antenna templates~~ | ~~High~~ | ~~Medium~~ | ~~**Moved to AntennaLab.app**~~ |
+| Matching network design (+ baluns/ununs) | High | Medium | **P2** |
 | Current distribution | Medium | Low | **P2** |
 | Antenna metrics summary | Medium | Low | **P2** |
 | Efficiency analysis | Medium | Low | **P2** |
@@ -302,9 +308,11 @@ Interactive mode where small parameter changes produce instant feedback.
 
 | Feature | Requires |
 |---------|----------|
-| All plotting | `matplotlib` (add to dependencies) |
+| 2D plotting (SWR, Smith, polar, rectangular) | `matplotlib` ≥ 3.7 |
+| 3D radiation pattern (balloon display) | `plotly` ≥ 5.15 (behind PlotRenderer interface) |
 | Multi-parameter optimizer | `scipy` (add to dependencies) |
 | Smith chart | `matplotlib` + custom polar projection |
+| Single-parameter optimizer | No external deps (golden section / Brent's built in) |
 | ~~NEC file import~~ | ~~NEC2 card format parser (custom)~~ ✅ Implemented |
 | Near-field | PyNEC `ne_card()` / `nh_card()` support |
 | Terrain | Multiple ground model support in PyNEC |
@@ -317,9 +325,9 @@ Interactive mode where small parameter changes produce instant feedback.
 |---------|----------|
 | v0.1.0 | Core simulation (create, simulate, pattern, impedance) ✅ |
 | v0.2.0 | Session persistence (save/load), NEC import/export ✅ |
-| v0.3.0 | Beamwidth, antenna summary, plotting (pattern + SWR) |
-| v0.4.0 | Single-parameter optimizer, antenna templates |
-| v0.5.0 | Matching network, current distribution, efficiency, transmission line |
+| v0.3.0 | Beamwidth, plotting (SWR/Smith/polar/rectangular/3D), PlotRenderer abstraction, watermarking |
+| v0.4.0 | Single-parameter optimizer |
+| v0.5.0 | Matching network (+ baluns/ununs), current distribution, efficiency, transmission line |
 | v0.6.0 | Multi-parameter optimizer, bandwidth optimizer, stacking, comparison |
 | v0.7.0 | Batch simulation, report generation |
 | v1.0.0 | Near-field, mutual coupling, terrain, real-time tuning |

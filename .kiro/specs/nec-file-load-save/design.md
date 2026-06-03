@@ -16,7 +16,10 @@ The server produces serialized content on explicit request only and does not per
 - **Native format uses Python's `json` module**: Ensures full double-precision fidelity without lossy formatting.
 - **Batch error reporting for NEC import**: The parser collects all validation errors before returning, giving the user a complete picture of issues rather than failing on the first error.
 - **Store model input on state**: `create_antenna_model` must store the validated `CreateAntennaModelInput` on `ServerState` so that `save_model` can serialize it. This is a prerequisite modification to the existing tool.
-- **SWR computed at save time**: The native format includes SWR computed against a 50Ω reference impedance at serialization time, since `ImpedancePoint` does not store SWR.
+- **SWR computed at save time**: The native format includes SWR computed against a 50Ω reference impedance at serialization time, since `ImpedancePoint` does not store SWR. SWR is capped at 999.99 to ensure strict JSON compliance (no Infinity tokens).
+- **Strict JSON output**: `serialize_native` uses `json.dumps(allow_nan=False)` to guarantee RFC 8259 compliance. This prevents non-standard tokens like `Infinity` or `NaN` from appearing in the output.
+- **Metadata validated at load time**: `deserialize_native` validates metadata against `NativeMetadataInput` at parse time, preventing invalid metadata from being stored in state and causing deferred failures on re-save.
+- **Simulation data schema-validated at load time**: `deserialize_native` validates all simulation fields (type checks, finiteness, required keys) before constructing dataclasses, preventing raw `KeyError` or type contamination from malformed documents.
 - **Formatter accepts model data, not state**: The `nec_formatter` and `native_serializer` accept model input data directly (not the `ServerState` object) for better testability and separation of concerns.
 - **Load rebuilds PyNEC context**: `load_model` rebuilds the PyNEC simulation context using the same logic as `create_antenna_model`, enabling subsequent `run_simulation` calls.
 - **Metadata auto-fill from state**: When `load_model` native is called, metadata is stored in state. Subsequent `save_model` native calls can omit metadata and the stored values are used.
@@ -72,9 +75,11 @@ def serialize_native(
 ) -> str:
     """Serialize model + simulation results to native JSON string.
     
-    SWR is computed against 50Ω reference for each impedance point.
+    SWR is computed against 50Ω reference for each impedance point,
+    capped at 999.99 to avoid non-standard JSON (Infinity).
     Radiation patterns are serialized keyed by frequency (MHz).
     All numeric values use full double-precision via json module.
+    Output is produced with allow_nan=False for strict JSON compliance.
     """
 
 def deserialize_native(content: str) -> NativeDocument:
@@ -83,7 +88,9 @@ def deserialize_native(content: str) -> NativeDocument:
     Raises NativeFormatError with specific message on:
     - Malformed JSON (parsing error, no further validation attempted)
     - Unsupported schema_version
+    - Invalid metadata (name/description/tags validation)
     - Invalid model data (same rules as create_antenna_model)
+    - Invalid simulation data (missing fields, non-finite numbers, type errors)
     """
 ```
 
@@ -100,9 +107,11 @@ def format_nec_deck(
     """Format the antenna model as a NEC2 card deck string.
     
     Produces cards in order: CM/CE, GW, GE, GN, LD, EX, FR, RP, EN.
-    Uses Fortran-style fixed-column format per NEC2 standard.
-    GW cards: 82 chars (2 + 2×5 int + 7×10 float).
-    Other cards: ≤80 chars (2 + 4×5 int + 6×10 float).
+    Uses scientific notation with 5 decimal places in fixed 12-character fields.
+    GW cards: 96 chars (2 + 2×5 int + 7×12 float).
+    Other cards: ≤80 chars (2 + 4×5 int + up to 6×12 float, typically fewer fields).
+    RP card is always emitted with default parameters (0-180° elev, 0-360° azimuth, 5° steps)
+    so EZNEC can compute/display radiation patterns on import.
     """
 ```
 
@@ -384,32 +393,32 @@ class NativeFormatError(Exception):
 
 ### NEC2 Card Format Reference
 
-The NEC2 uses a fixed-column Fortran-style format. Each card type has a specific field layout:
+The NEC2 uses fixed-column format with fields separated by spaces. Each card type has a specific field layout. Float fields use scientific notation with 5 decimal places in 12-character fields (right-justified). Integer fields use 5-character right-justified format:
 
-#### GW Card (Wire Specification) — 82 characters
+#### GW Card (Wire Specification) — 96 characters
 ```
 Cols  1- 2: Card type "GW"
 Cols  3- 7: Tag number (I5, right-justified integer)
 Cols  8-12: Number of segments (I5, right-justified integer)
-Cols 13-22: X1 coordinate (E10.5, scientific notation)
-Cols 23-32: Y1 coordinate (E10.5)
-Cols 33-42: Z1 coordinate (E10.5)
-Cols 43-52: X2 coordinate (E10.5)
-Cols 53-62: Y2 coordinate (E10.5)
-Cols 63-72: Z2 coordinate (E10.5)
-Cols 73-82: Wire radius (E10.5)
+Cols 13-24: X1 coordinate (E12.5, scientific notation)
+Cols 25-36: Y1 coordinate (E12.5)
+Cols 37-48: Z1 coordinate (E12.5)
+Cols 49-60: X2 coordinate (E12.5)
+Cols 61-72: Y2 coordinate (E12.5)
+Cols 73-84: Z2 coordinate (E12.5)
+Cols 85-96: Wire radius (E12.5)
 ```
-Total: 2 + 5 + 5 + 7×10 = 82 characters. This is the standard NEC2 GW format accepted by all implementations including EZNEC Pro2+.
+Total: 2 + 5 + 5 + 7×12 = 96 characters. This format is accepted by all NEC2 implementations including EZNEC Pro2+ which uses free-format parsing.
 
-#### EX Card (Excitation) — 72 characters
+#### EX Card (Excitation) — 46 characters
 ```
 Cols  1- 2: Card type "EX"
 Cols  3- 7: Excitation type (I5, always 0 for voltage source)
 Cols  8-12: Wire tag number (I5)
 Cols 13-17: Segment index (I5)
 Cols 18-22: Reserved (I5, always 0)
-Cols 23-32: Voltage real (E10.5)
-Cols 33-42: Voltage imaginary (E10.5)
+Cols 23-34: Voltage real (E12.5)
+Cols 35-46: Voltage imaginary (E12.5)
 ```
 
 #### GE Card (Geometry End) — 7 characters minimum
@@ -418,51 +427,51 @@ Cols  1- 2: Card type "GE"
 Cols  3- 7: Ground flag (I5: 0=free space, 1=ground present)
 ```
 
-#### GN Card (Ground) — 52 characters for real ground
+#### GN Card (Ground) — 46 characters for real ground
 ```
 Cols  1- 2: Card type "GN"
-Cols  3- 7: Ground type (I5: -1=free space, 1=perfect, 2=real)
+Cols  3- 7: Ground type (I5: 0=free space, 1=perfect, 2=real)
 Cols  8-12: Number of radials (I5, 0)
 Cols 13-17: Reserved (I5, 0)
 Cols 18-22: Reserved (I5, 0)
-Cols 23-32: Dielectric constant (E10.5)
-Cols 33-42: Conductivity (E10.5)
+Cols 23-34: Dielectric constant (E12.5)
+Cols 35-46: Conductivity (E12.5)
 ```
 
-#### LD Card (Loading) — 72 characters
+#### LD Card (Loading) — 58 characters
 ```
 Cols  1- 2: Card type "LD"
 Cols  3- 7: Load type (I5, 4=RLC series)
 Cols  8-12: Wire tag (I5)
 Cols 13-17: Segment start (I5)
 Cols 18-22: Segment end (I5, same as start for single segment)
-Cols 23-32: Resistance (E10.5)
-Cols 33-42: Inductance (E10.5)
-Cols 43-52: Capacitance (E10.5)
+Cols 23-34: Resistance (E12.5)
+Cols 35-46: Inductance (E12.5)
+Cols 47-58: Capacitance (E12.5)
 ```
 
-#### FR Card (Frequency) — 52 characters
+#### FR Card (Frequency) — 46 characters
 ```
 Cols  1- 2: Card type "FR"
 Cols  3- 7: Type (I5, 0=linear)
 Cols  8-12: Number of steps (I5)
 Cols 13-17: Reserved (I5, 0)
 Cols 18-22: Reserved (I5, 0)
-Cols 23-32: Start frequency MHz (E10.5)
-Cols 33-42: Step increment MHz (E10.5)
+Cols 23-34: Start frequency MHz (E12.5)
+Cols 35-46: Step increment MHz (E12.5)
 ```
 
-#### RP Card (Radiation Pattern) — 52 characters
+#### RP Card (Radiation Pattern) — 70 characters
 ```
 Cols  1- 2: Card type "RP"
 Cols  3- 7: Mode (I5, 0=normal)
 Cols  8-12: Theta steps (I5, 37 for 0-180° in 5° steps)
 Cols 13-17: Phi steps (I5, 73 for 0-360° in 5° steps)
 Cols 18-22: Output format (I5, 1000=power gain)
-Cols 23-32: Theta start (E10.5, 0.0)
-Cols 33-42: Phi start (E10.5, 0.0)
-Cols 43-52: Theta step (E10.5, 5.0)
-Cols 53-62: Phi step (E10.5, 5.0)
+Cols 23-34: Theta start (E12.5, 0.0)
+Cols 35-46: Phi start (E12.5, 0.0)
+Cols 47-58: Theta step (E12.5, 5.0)
+Cols 59-70: Phi step (E12.5, 5.0)
 ```
 
 #### EN Card (End) — 2 characters minimum
@@ -516,9 +525,9 @@ This is essential because `save_model` needs the original wire definitions, sour
 
 ### Property 5: NEC Formatter Structural Validity
 
-*For any* valid `CreateAntennaModelInput`, the NEC formatter SHALL produce output where: cards appear in standard order (CM/CE before GW before GE before GN before LD before EX before FR before RP before EN), all floating-point values use scientific notation with at least 5 decimal places, integer fields contain no decimal points, GW card lines are exactly 82 characters, and all other card lines do not exceed 80 characters.
+*For any* valid `CreateAntennaModelInput`, the NEC formatter SHALL produce output where: cards appear in standard order (CM/CE before GW before GE before GN before LD before EX before FR before RP before EN), all floating-point values use scientific notation with at least 5 decimal places (4 for negative values in 12-char fields), integer fields contain no decimal points, GW card lines are exactly 96 characters (2 + 2×5 int + 7×12 float), all other card lines do not exceed 80 characters, and an RP card is always present with default parameters.
 
-**Validates: Requirements 5.1, 5.2, 5.3, 5.4, 7.1, 7.2, 7.3, 7.4, 7.7, 7.8**
+**Validates: Requirements 5.1, 5.2, 5.3, 5.4, 7.1, 7.2, 7.3, 7.4, 7.6, 7.7, 7.8**
 
 ### Property 6: NEC Parser Tolerates Format Variations
 

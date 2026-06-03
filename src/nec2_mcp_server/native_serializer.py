@@ -5,6 +5,7 @@ Converts between the server's internal model data and the native JSON format
 """
 
 import json
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -44,16 +45,19 @@ def _compute_swr(resistance: float, reactance: float, z0: float = 50.0) -> float
 
     SWR = (1 + |gamma|) / (1 - |gamma|)
     where gamma = (Z - Z0) / (Z + Z0), Z = R + jX
+
+    Returns a finite value capped at 999.99 (matching get_impedance behavior).
     """
     z = complex(resistance, reactance)
     z_ref = complex(z0, 0)
     denominator = z + z_ref
     if abs(denominator) == 0:
-        return float("inf")
+        return 999.99
     gamma = abs((z - z_ref) / denominator)
     if gamma >= 1.0:
-        return float("inf")
-    return (1.0 + gamma) / (1.0 - gamma)
+        return 999.99
+    swr = (1.0 + gamma) / (1.0 - gamma)
+    return min(swr, 999.99)
 
 
 def serialize_native(
@@ -173,7 +177,7 @@ def serialize_native(
         "simulation": simulation_section,
     }
 
-    return json.dumps(document)
+    return json.dumps(document, allow_nan=False)
 
 
 def deserialize_native(content: str) -> NativeDocument:
@@ -207,51 +211,152 @@ def deserialize_native(content: str) -> NativeDocument:
         raise NativeFormatError("Model validation error: 'model' must be a JSON object")
     try:
         model_input = CreateAntennaModelInput(**model_section)
-    except (ValidationError, TypeError) as e:
+    except (ValidationError, TypeError, OverflowError) as e:
         raise NativeFormatError(f"Model validation error: {e}")
 
-    # Step 4: Extract metadata
+    # Step 4: Extract and validate metadata
     metadata = data.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise NativeFormatError(
+            f"Model validation error: 'metadata' must be a JSON object, got {type(metadata).__name__}"
+        )
+    try:
+        NativeMetadataInput(**metadata)
+    except (ValidationError, TypeError) as e:
+        raise NativeFormatError(f"Model validation error: invalid metadata: {e}")
 
     # Step 5: Reconstruct simulation results if present
     simulation = None
     simulation_section = data.get("simulation")
     if simulation_section is not None:
+        if not isinstance(simulation_section, dict):
+            raise NativeFormatError(
+                "Model validation error: 'simulation' must be a JSON object or null"
+            )
+
+        # Validate frequencies_mhz
+        frequencies_mhz = simulation_section.get("frequencies_mhz", [])
+        if not isinstance(frequencies_mhz, list):
+            raise NativeFormatError(
+                "Model validation error: 'simulation.frequencies_mhz' must be an array"
+            )
+        for i, f in enumerate(frequencies_mhz):
+            if not isinstance(f, (int, float)) or not math.isfinite(f):
+                raise NativeFormatError(
+                    f"Model validation error: 'simulation.frequencies_mhz[{i}]' must be a finite number"
+                )
+
         # Build ImpedancePoint objects (ignore swr field, it's computed at save)
         impedance_data = []
-        for imp in simulation_section.get("impedance", []):
+        raw_impedance = simulation_section.get("impedance", [])
+        if not isinstance(raw_impedance, list):
+            raise NativeFormatError(
+                "Model validation error: 'simulation.impedance' must be an array"
+            )
+        for i, imp in enumerate(raw_impedance):
+            if not isinstance(imp, dict):
+                raise NativeFormatError(
+                    f"Model validation error: 'simulation.impedance[{i}]' must be a JSON object"
+                )
+            try:
+                freq = imp["frequency_mhz"]
+                resistance = imp["resistance_ohms"]
+                reactance = imp["reactance_ohms"]
+            except KeyError as e:
+                raise NativeFormatError(
+                    f"Model validation error: 'simulation.impedance[{i}]' missing required field {e}"
+                )
+            for field_name, value in [("frequency_mhz", freq), ("resistance_ohms", resistance), ("reactance_ohms", reactance)]:
+                if not isinstance(value, (int, float)) or not math.isfinite(value):
+                    raise NativeFormatError(
+                        f"Model validation error: 'simulation.impedance[{i}].{field_name}' must be a finite number"
+                    )
             impedance_data.append(
                 ImpedancePoint(
-                    frequency_mhz=imp["frequency_mhz"],
-                    resistance_ohms=imp["resistance_ohms"],
-                    reactance_ohms=imp["reactance_ohms"],
+                    frequency_mhz=float(freq),
+                    resistance_ohms=float(resistance),
+                    reactance_ohms=float(reactance),
                 )
             )
 
         # Build RadiationPatternData objects from radiation_patterns dict
         radiation_patterns: dict[float, RadiationPatternData] = {}
         raw_patterns = simulation_section.get("radiation_patterns", {})
+        if not isinstance(raw_patterns, dict):
+            raise NativeFormatError(
+                "Model validation error: 'simulation.radiation_patterns' must be a JSON object"
+            )
         for freq_key, pattern_entry in raw_patterns.items():
-            freq_mhz = float(freq_key)
+            try:
+                freq_mhz = float(freq_key)
+            except (ValueError, TypeError):
+                raise NativeFormatError(
+                    f"Model validation error: radiation pattern key '{freq_key}' must be a numeric string"
+                )
+            if not isinstance(pattern_entry, dict):
+                raise NativeFormatError(
+                    f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"]' must be a JSON object"
+                )
+
+            # Validate required scalar fields
+            for field_name in ["max_gain_dbi", "max_gain_azimuth_deg", "max_gain_elevation_deg"]:
+                if field_name not in pattern_entry:
+                    raise NativeFormatError(
+                        f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"]' missing required field '{field_name}'"
+                    )
+                val = pattern_entry[field_name]
+                if not isinstance(val, (int, float)) or not math.isfinite(val):
+                    raise NativeFormatError(
+                        f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"].{field_name}' must be a finite number"
+                    )
+
+            # Validate optional front_to_back_ratio_db
+            ftb = pattern_entry.get("front_to_back_ratio_db")
+            if ftb is not None:
+                if not isinstance(ftb, (int, float)) or not math.isfinite(ftb):
+                    raise NativeFormatError(
+                        f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"].front_to_back_ratio_db' must be a finite number or null"
+                    )
+
+            # Validate points array
+            raw_points = pattern_entry.get("points", [])
+            if not isinstance(raw_points, list):
+                raise NativeFormatError(
+                    f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"].points' must be an array"
+                )
             points = []
-            for pt in pattern_entry.get("points", []):
+            for j, pt in enumerate(raw_points):
+                if not isinstance(pt, dict):
+                    raise NativeFormatError(
+                        f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"].points[{j}]' must be a JSON object"
+                    )
+                for pt_field in ["azimuth_deg", "elevation_deg", "gain_dbi"]:
+                    if pt_field not in pt:
+                        raise NativeFormatError(
+                            f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"].points[{j}]' missing '{pt_field}'"
+                        )
+                    val = pt[pt_field]
+                    if not isinstance(val, (int, float)) or not math.isfinite(val):
+                        raise NativeFormatError(
+                            f"Model validation error: 'simulation.radiation_patterns[\"{freq_key}\"].points[{j}].{pt_field}' must be a finite number"
+                        )
                 points.append(
                     RadiationPatternPoint(
-                        azimuth_deg=pt["azimuth_deg"],
-                        elevation_deg=pt["elevation_deg"],
-                        gain_dbi=pt["gain_dbi"],
+                        azimuth_deg=float(pt["azimuth_deg"]),
+                        elevation_deg=float(pt["elevation_deg"]),
+                        gain_dbi=float(pt["gain_dbi"]),
                     )
                 )
             radiation_patterns[freq_mhz] = RadiationPatternData(
                 points=points,
-                max_gain_dbi=pattern_entry["max_gain_dbi"],
-                max_gain_azimuth_deg=pattern_entry["max_gain_azimuth_deg"],
-                max_gain_elevation_deg=pattern_entry["max_gain_elevation_deg"],
-                front_to_back_ratio_db=pattern_entry.get("front_to_back_ratio_db"),
+                max_gain_dbi=float(pattern_entry["max_gain_dbi"]),
+                max_gain_azimuth_deg=float(pattern_entry["max_gain_azimuth_deg"]),
+                max_gain_elevation_deg=float(pattern_entry["max_gain_elevation_deg"]),
+                front_to_back_ratio_db=float(ftb) if ftb is not None else None,
             )
 
         simulation = SimulationResults(
-            frequencies_mhz=simulation_section.get("frequencies_mhz", []),
+            frequencies_mhz=[float(f) for f in frequencies_mhz],
             impedance_data=impedance_data,
             has_radiation_pattern=bool(radiation_patterns),
             radiation_patterns=radiation_patterns,

@@ -53,13 +53,13 @@ class TestDipoleOutput:
         ex_lines = [l for l in lines if l.startswith("EX")]
         assert len(ex_lines) == 1
 
-    def test_dipole_contains_no_rp_card(self, dipole_model_input):
-        """Dipole output should not contain an RP card (EZNEC generates its own)."""
+    def test_dipole_contains_rp_card(self, dipole_model_input):
+        """Dipole output should contain an RP card for radiation pattern request."""
         result = format_nec_deck(dipole_model_input)
         lines = result.strip().split("\n")
 
         rp_lines = [l for l in lines if l.startswith("RP")]
-        assert len(rp_lines) == 0
+        assert len(rp_lines) == 1
 
 
 # =============================================================================
@@ -71,12 +71,12 @@ class TestCardOrdering:
     """Test that cards appear in the correct standard order."""
 
     def test_card_order_dipole(self, dipole_model_input):
-        """For a simple dipole (no ground, no loads), order is GW, GE, EX, EN."""
+        """For a simple dipole (no ground, no loads), order is GW, GE, EX, RP, EN."""
         result = format_nec_deck(dipole_model_input)
         lines = result.strip().split("\n")
 
         card_types = [l[:2] for l in lines]
-        assert card_types == ["GW", "GE", "EX", "EN"]
+        assert card_types == ["GW", "GE", "EX", "RP", "EN"]
 
     def test_card_order_monopole_with_ground(self, monopole_model_input):
         """For a monopole with perfect ground, order includes GN after GE."""
@@ -84,7 +84,7 @@ class TestCardOrdering:
         lines = result.strip().split("\n")
 
         card_types = [l[:2] for l in lines]
-        assert card_types == ["GW", "GE", "GN", "EX", "EN"]
+        assert card_types == ["GW", "GE", "GN", "EX", "RP", "EN"]
 
     def test_card_order_with_comments(self, dipole_model_input):
         """With comments, CM/CE cards come first."""
@@ -92,7 +92,7 @@ class TestCardOrdering:
         lines = result.strip().split("\n")
 
         card_types = [l[:2] for l in lines]
-        assert card_types == ["CM", "CE", "GW", "GE", "EX", "EN"]
+        assert card_types == ["CM", "CE", "GW", "GE", "EX", "RP", "EN"]
 
     def test_card_order_with_loads_and_freq(self):
         """Full card ordering with loads and frequency sweep."""
@@ -124,7 +124,7 @@ class TestCardOrdering:
         lines = result.strip().split("\n")
 
         card_types = [l[:2] for l in lines]
-        assert card_types == ["CM", "CE", "GW", "GE", "GN", "LD", "EX", "FR", "EN"]
+        assert card_types == ["CM", "CE", "GW", "GE", "GN", "LD", "EX", "FR", "RP", "EN"]
 
 
 # =============================================================================
@@ -446,7 +446,7 @@ class TestGNFreeSpace:
         assert len(gn_lines) == 0
 
     def test_no_gn_for_explicit_free_space(self):
-        """Explicitly setting free_space ground should not produce a GN card."""
+        """Explicitly setting free_space ground should produce a GN -1 card (Requirement 3.5)."""
         model = CreateAntennaModelInput(
             wires=[
                 WireDefinition(
@@ -464,7 +464,10 @@ class TestGNFreeSpace:
         lines = result.strip().split("\n")
 
         gn_lines = [l for l in lines if l.startswith("GN")]
-        assert len(gn_lines) == 0
+        assert len(gn_lines) == 1
+        # GN type field should be 0 (free space per Requirement 3.5)
+        gn_type_field = gn_lines[0][2:7]
+        assert gn_type_field.strip() == "0"
 
 
 # =============================================================================
@@ -736,15 +739,15 @@ class TestFRCardNotEmittedNonLinear:
 
 
 class TestRPCard:
-    """Test RP card is NOT emitted (EZNEC generates its own pattern requests)."""
+    """Test RP card is always emitted with standard parameters."""
 
-    def test_rp_not_present(self, dipole_model_input):
-        """RP card should NOT be present in the output."""
+    def test_rp_present(self, dipole_model_input):
+        """RP card should be present in the output."""
         result = format_nec_deck(dipole_model_input)
         lines = result.strip().split("\n")
 
         rp_lines = [l for l in lines if l.startswith("RP")]
-        assert len(rp_lines) == 0
+        assert len(rp_lines) == 1
 
 
 # =============================================================================
