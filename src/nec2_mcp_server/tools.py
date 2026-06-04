@@ -15,19 +15,32 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from . import model_manager
+import base64
+import math
+
 from .models import (
     CreateAntennaModelInput,
     FrequencySpec,
+    GetBeamwidthInput,
     GetImpedanceInput,
     GetRadiationPatternInput,
     LoadModelInput,
+    OptimizeAntennaInput,
+    PlotImpedanceInput,
+    PlotRadiationPatternInput,
     SaveModelInput,
 )
-from .response import error_response
+from .beamwidth import compute_beamwidth
+from .renderers import get_renderer
+from .renderers.watermark import WatermarkConfig
+from .response import error_response, success_response
 from .state import ServerState
 
 # Module-level state — set by server.py during initialization
 _state: ServerState = ServerState()
+
+# Module-level watermark config — set by server.py during initialization (Req 8.7, 8.8)
+_watermark_config: WatermarkConfig | None = None
 
 
 def get_state() -> ServerState:
@@ -42,6 +55,27 @@ def set_state(state: ServerState) -> None:
     """
     global _state
     _state = state
+
+
+def get_watermark_config() -> WatermarkConfig | None:
+    """Return the module-level watermark configuration.
+
+    Returns None if no watermark is configured (watermarking disabled).
+    """
+    return _watermark_config
+
+
+def set_watermark_config(config: WatermarkConfig | None) -> None:
+    """Set the module-level watermark configuration.
+
+    Used by server.py during initialization to inject the validated
+    watermark config loaded from environment variables.
+
+    Args:
+        config: A validated WatermarkConfig, or None to disable watermarking.
+    """
+    global _watermark_config
+    _watermark_config = config
 
 
 # =============================================================================
@@ -205,3 +239,670 @@ def load_model(**kwargs) -> dict:
         return model_manager.load_model(validated_input, _state)
     except Exception as e:
         return error_response(f"Load error: {str(e)}")
+
+
+# =============================================================================
+# Analysis & Visualization Tool Handlers (Phase 2)
+# =============================================================================
+
+
+def get_beamwidth(**kwargs) -> dict:
+    """Handle the get_beamwidth tool call.
+
+    Validates input via Pydantic, checks preconditions (simulation results exist,
+    radiation pattern data available for the requested frequency), extracts E/H
+    plane cuts from the pattern data, calls compute_beamwidth for each requested
+    plane, and assembles the response.
+
+    Supports plane="both" returning both E and H results in one response.
+
+    Returns:
+        A response dict with success/error envelope.
+    """
+    # --- Input validation ---
+    try:
+        validated_input = GetBeamwidthInput(**kwargs)
+    except ValidationError as e:
+        return error_response(str(e))
+    except Exception as e:
+        return error_response(f"Invalid input: {str(e)}")
+
+    # --- Precondition: simulation results must exist ---
+    if not _state.has_results():
+        return error_response(
+            "No simulation results available. Call run_simulation first."
+        )
+
+    results = _state.simulation_results
+
+    # --- Frequency auto-selection ---
+    frequency_mhz = validated_input.frequency_mhz
+    if frequency_mhz is None:
+        # Auto-select if only one frequency was simulated
+        available_freqs = list(results.radiation_patterns.keys())
+        if len(available_freqs) == 0:
+            return error_response(
+                "No radiation pattern data available. "
+                "Call get_radiation_pattern first to generate pattern data."
+            )
+        elif len(available_freqs) == 1:
+            frequency_mhz = available_freqs[0]
+        else:
+            freq_list = ", ".join(f"{f:.3f}" for f in sorted(available_freqs))
+            return error_response(
+                f"Multiple frequencies have radiation pattern data. "
+                f"Specify frequency_mhz. Available frequencies: {freq_list}"
+            )
+
+    # --- Precondition: radiation pattern data must exist for the frequency ---
+    if frequency_mhz not in results.radiation_patterns:
+        available_freqs = list(results.radiation_patterns.keys())
+        if not available_freqs:
+            return error_response(
+                "No radiation pattern data available. "
+                "Call get_radiation_pattern first to generate pattern data."
+            )
+        freq_list = ", ".join(f"{f:.3f}" for f in sorted(available_freqs))
+        return error_response(
+            f"No radiation pattern data for frequency {frequency_mhz:.3f} MHz. "
+            f"Available frequencies with pattern data: {freq_list}"
+        )
+
+    pattern_data = results.radiation_patterns[frequency_mhz]
+
+    # --- Extract plane cuts ---
+    plane = validated_input.plane
+    threshold_db = validated_input.threshold_db
+
+    response_data: dict = {"frequency_mhz": frequency_mhz}
+
+    try:
+        if plane in ("E", "both"):
+            e_angles, e_gains = _extract_e_plane_cut(pattern_data)
+            e_result = compute_beamwidth(e_angles, e_gains, threshold_db)
+            e_plane_data: dict = {
+                "beamwidth_deg": e_result.beamwidth_deg,
+                "beam_center_deg": e_result.peak_angle_deg,
+                "directivity_dbi": e_result.peak_gain_dbi,
+            }
+            if e_result.warnings:
+                e_plane_data["warnings"] = e_result.warnings
+            response_data["e_plane"] = e_plane_data
+
+        if plane in ("H", "both"):
+            h_angles, h_gains = _extract_h_plane_cut(pattern_data)
+            h_result = compute_beamwidth(h_angles, h_gains, threshold_db)
+            h_plane_data: dict = {
+                "beamwidth_deg": h_result.beamwidth_deg,
+                "beam_center_deg": h_result.peak_angle_deg,
+                "directivity_dbi": h_result.peak_gain_dbi,
+            }
+            if h_result.warnings:
+                h_plane_data["warnings"] = h_result.warnings
+            response_data["h_plane"] = h_plane_data
+
+    except ValueError as e:
+        return error_response(f"Beamwidth computation failed: {str(e)}")
+
+    return success_response(response_data)
+
+
+def _extract_e_plane_cut(pattern_data) -> tuple[list[float], list[float]]:
+    """Extract E-plane cut (elevation sweep at azimuth of max gain).
+
+    The E-plane is defined as the elevation cut at the azimuth angle
+    where maximum gain occurs.
+
+    Args:
+        pattern_data: RadiationPatternData with points and max gain info.
+
+    Returns:
+        Tuple of (elevation_angles_deg, gains_dbi) sorted by elevation angle.
+
+    Raises:
+        ValueError: If insufficient data points for the E-plane cut.
+    """
+    target_azimuth = pattern_data.max_gain_azimuth_deg
+
+    # Collect all points at the target azimuth
+    # Use a small tolerance for floating point comparison
+    points = []
+    for pt in pattern_data.points:
+        if abs(pt.azimuth_deg - target_azimuth) < 0.01:
+            points.append((pt.elevation_deg, pt.gain_dbi))
+
+    if len(points) < 3:
+        raise ValueError(
+            f"Insufficient E-plane data: found {len(points)} points at "
+            f"azimuth {target_azimuth:.1f}°. At least 3 points required."
+        )
+
+    # Sort by elevation angle
+    points.sort(key=lambda p: p[0])
+    angles = [p[0] for p in points]
+    gains = [p[1] for p in points]
+    return angles, gains
+
+
+def _extract_h_plane_cut(pattern_data) -> tuple[list[float], list[float]]:
+    """Extract H-plane cut (azimuth sweep at elevation of max gain).
+
+    The H-plane is defined as the azimuth cut at the elevation angle
+    where maximum gain occurs.
+
+    Args:
+        pattern_data: RadiationPatternData with points and max gain info.
+
+    Returns:
+        Tuple of (azimuth_angles_deg, gains_dbi) sorted by azimuth angle.
+
+    Raises:
+        ValueError: If insufficient data points for the H-plane cut.
+    """
+    target_elevation = pattern_data.max_gain_elevation_deg
+
+    # Collect all points at the target elevation
+    # Use a small tolerance for floating point comparison
+    points = []
+    for pt in pattern_data.points:
+        if abs(pt.elevation_deg - target_elevation) < 0.01:
+            points.append((pt.azimuth_deg, pt.gain_dbi))
+
+    if len(points) < 3:
+        raise ValueError(
+            f"Insufficient H-plane data: found {len(points)} points at "
+            f"elevation {target_elevation:.1f}°. At least 3 points required."
+        )
+
+    # Sort by azimuth angle
+    points.sort(key=lambda p: p[0])
+    angles = [p[0] for p in points]
+    gains = [p[1] for p in points]
+    return angles, gains
+
+
+def plot_impedance(**kwargs) -> dict:
+    """Handle the plot_impedance tool call.
+
+    Validates input via Pydantic, checks preconditions (simulation results exist,
+    at least 2 frequency points), extracts impedance data from simulation state,
+    computes derived values (SWR, bandwidth edges), and delegates rendering to
+    the appropriate renderer via the factory.
+
+    Returns:
+        A response dict with success/error envelope containing base64-encoded
+        image data, MIME type, and dimensions on success.
+    """
+    # --- Input validation ---
+    try:
+        validated_input = PlotImpedanceInput(**kwargs)
+    except ValidationError as e:
+        return error_response(str(e))
+    except Exception as e:
+        return error_response(f"Invalid input: {str(e)}")
+
+    # --- Precondition: simulation results must exist ---
+    if not _state.has_results():
+        return error_response(
+            "No simulation results available. Call run_simulation first."
+        )
+
+    results = _state.simulation_results
+
+    # --- Precondition: at least 2 frequency points required for plotting ---
+    if len(results.impedance_data) < 2:
+        return error_response(
+            "At least 2 frequency points are required for plotting. "
+            f"Current results contain {len(results.impedance_data)} point(s)."
+        )
+
+    # --- Extract data from simulation results ---
+    frequencies_mhz = [pt.frequency_mhz for pt in results.impedance_data]
+    resistances = [pt.resistance_ohms for pt in results.impedance_data]
+    reactances = [pt.reactance_ohms for pt in results.impedance_data]
+
+    plot_type = validated_input.plot_type
+    fmt = validated_input.format
+    ref_z = validated_input.reference_impedance
+
+    # --- Get renderer ---
+    try:
+        renderer = get_renderer(plot_type)
+    except ValueError as e:
+        return error_response(str(e))
+
+    # --- Render based on plot type ---
+    try:
+        if plot_type == "swr_vs_freq":
+            # Compute SWR values: SWR = (1 + |Γ|) / (1 - |Γ|)
+            # where Γ = (Z - Z0) / (Z + Z0)
+            swr_values = _compute_swr_values(resistances, reactances, ref_z)
+
+            # Find minimum SWR and its frequency
+            min_swr_idx = swr_values.index(min(swr_values))
+            min_swr_freq = frequencies_mhz[min_swr_idx]
+
+            # Find 2:1 SWR bandwidth edges
+            bandwidth_edges = _find_swr_bandwidth_edges(
+                frequencies_mhz, swr_values, 2.0
+            )
+
+            result = renderer.render_swr_plot(
+                frequencies_mhz=frequencies_mhz,
+                swr_values=swr_values,
+                min_swr_freq=min_swr_freq,
+                bandwidth_edges=bandwidth_edges,
+                format=fmt,
+                watermark=_watermark_config,
+            )
+
+        elif plot_type == "smith_chart":
+            result = renderer.render_smith_chart(
+                frequencies_mhz=frequencies_mhz,
+                resistances=resistances,
+                reactances=reactances,
+                reference_impedance=ref_z,
+                format=fmt,
+                watermark=_watermark_config,
+            )
+
+        elif plot_type == "z_vs_freq":
+            result = renderer.render_impedance_plot(
+                frequencies_mhz=frequencies_mhz,
+                resistances=resistances,
+                reactances=reactances,
+                format=fmt,
+                watermark=_watermark_config,
+            )
+
+        else:
+            return error_response(f"Unsupported plot type: {plot_type}")
+
+    except Exception as e:
+        return error_response(f"Rendering failed for plot type '{plot_type}': {str(e)}")
+
+    # --- Encode result and return ---
+    image_base64 = base64.b64encode(result.image_bytes).decode("ascii")
+
+    return success_response({
+        "image_base64": image_base64,
+        "mime_type": result.mime_type,
+        "dimensions": {
+            "width_px": result.width_px,
+            "height_px": result.height_px,
+        },
+    })
+
+
+def _compute_swr_values(
+    resistances: list[float],
+    reactances: list[float],
+    reference_impedance: float,
+) -> list[float]:
+    """Compute SWR values from impedance data.
+
+    Uses the reflection coefficient formula:
+        Γ = (Z - Z0) / (Z + Z0)
+        SWR = (1 + |Γ|) / (1 - |Γ|)
+
+    Args:
+        resistances: Resistance values in ohms.
+        reactances: Reactance values in ohms.
+        reference_impedance: Reference impedance Z0 in ohms.
+
+    Returns:
+        List of SWR values (each >= 1.0).
+    """
+    swr_values = []
+    z0 = reference_impedance
+
+    for r, x in zip(resistances, reactances):
+        z = complex(r, x)
+        z0_complex = complex(z0, 0)
+
+        # Reflection coefficient
+        gamma = (z - z0_complex) / (z + z0_complex)
+        gamma_mag = abs(gamma)
+
+        # Clamp to avoid division by zero when |Γ| ≈ 1
+        if gamma_mag >= 1.0:
+            swr = 999.0
+        else:
+            swr = (1.0 + gamma_mag) / (1.0 - gamma_mag)
+
+        swr_values.append(swr)
+
+    return swr_values
+
+
+def _find_swr_bandwidth_edges(
+    frequencies_mhz: list[float],
+    swr_values: list[float],
+    swr_threshold: float,
+) -> tuple[float, float] | None:
+    """Find the frequency edges where SWR crosses a threshold.
+
+    Finds the lower and upper frequency bounds where the SWR curve
+    crosses the specified threshold (e.g., 2.0 for 2:1 bandwidth).
+    Interpolates linearly between adjacent frequency samples.
+
+    Args:
+        frequencies_mhz: Sorted frequency values.
+        swr_values: Corresponding SWR values.
+        swr_threshold: The SWR threshold to find crossings for.
+
+    Returns:
+        Tuple of (lower_freq, upper_freq) if both edges are found within
+        the frequency range, or None if the bandwidth edges cannot be
+        determined (e.g., SWR is always below threshold, or always above).
+    """
+    # Find the index of minimum SWR
+    min_swr_idx = swr_values.index(min(swr_values))
+
+    # If minimum SWR is above threshold, no bandwidth exists
+    if swr_values[min_swr_idx] >= swr_threshold:
+        return None
+
+    # Search left from minimum for lower edge
+    lower_freq = None
+    for i in range(min_swr_idx, 0, -1):
+        if swr_values[i - 1] >= swr_threshold and swr_values[i] < swr_threshold:
+            # Interpolate between i-1 and i
+            frac = (swr_threshold - swr_values[i - 1]) / (
+                swr_values[i] - swr_values[i - 1]
+            )
+            lower_freq = frequencies_mhz[i - 1] + frac * (
+                frequencies_mhz[i] - frequencies_mhz[i - 1]
+            )
+            break
+
+    # Search right from minimum for upper edge
+    upper_freq = None
+    for i in range(min_swr_idx, len(swr_values) - 1):
+        if swr_values[i] < swr_threshold and swr_values[i + 1] >= swr_threshold:
+            # Interpolate between i and i+1
+            frac = (swr_threshold - swr_values[i]) / (
+                swr_values[i + 1] - swr_values[i]
+            )
+            upper_freq = frequencies_mhz[i] + frac * (
+                frequencies_mhz[i + 1] - frequencies_mhz[i]
+            )
+            break
+
+    if lower_freq is not None and upper_freq is not None:
+        return (lower_freq, upper_freq)
+
+    return None
+
+
+def plot_radiation_pattern(**kwargs) -> dict:
+    """Handle the plot_radiation_pattern tool call.
+
+    Validates input via Pydantic, checks preconditions (simulation results exist,
+    radiation pattern data available), handles frequency auto-selection, and
+    dispatches to the appropriate renderer based on plot_type.
+
+    For 2D (polar/rectangular): extracts E/H plane cuts, calls the renderer,
+    and returns a base64-encoded image response.
+
+    For 3D (3d_surface): validates a rectangular grid (≥4 theta × ≥4 phi),
+    builds a gain grid, calls PlotlyRenderer, and returns an HTML response.
+
+    Returns:
+        A response dict with success/error envelope.
+    """
+    # --- Input validation ---
+    try:
+        validated_input = PlotRadiationPatternInput(**kwargs)
+    except ValidationError as e:
+        return error_response(str(e))
+    except Exception as e:
+        return error_response(f"Invalid input: {str(e)}")
+
+    # --- Precondition: simulation results must exist ---
+    if not _state.has_results():
+        return error_response(
+            "No simulation results available. Call run_simulation first."
+        )
+
+    results = _state.simulation_results
+
+    # --- Frequency auto-selection ---
+    frequency_mhz = validated_input.frequency_mhz
+    if frequency_mhz is None:
+        available_freqs = list(results.radiation_patterns.keys())
+        if len(available_freqs) == 0:
+            return error_response(
+                "No radiation pattern data available. "
+                "Call get_radiation_pattern first to generate pattern data."
+            )
+        elif len(available_freqs) == 1:
+            frequency_mhz = available_freqs[0]
+        else:
+            freq_list = ", ".join(f"{f:.3f}" for f in sorted(available_freqs))
+            return error_response(
+                f"Multiple frequencies have radiation pattern data. "
+                f"Specify frequency_mhz. Available frequencies: {freq_list}"
+            )
+
+    # --- Precondition: radiation pattern data must exist for the frequency ---
+    if frequency_mhz not in results.radiation_patterns:
+        available_freqs = list(results.radiation_patterns.keys())
+        if not available_freqs:
+            return error_response(
+                "No radiation pattern data available. "
+                "Call get_radiation_pattern first to generate pattern data."
+            )
+        freq_list = ", ".join(f"{f:.3f}" for f in sorted(available_freqs))
+        return error_response(
+            f"No radiation pattern data for frequency {frequency_mhz:.3f} MHz. "
+            f"Available frequencies with pattern data: {freq_list}"
+        )
+
+    pattern_data = results.radiation_patterns[frequency_mhz]
+    plot_type = validated_input.plot_type
+
+    # --- Dispatch based on plot_type ---
+    if plot_type in ("polar", "rectangular"):
+        return _render_2d_pattern(validated_input, pattern_data, plot_type)
+    else:
+        # plot_type == "3d_surface"
+        return _render_3d_pattern(pattern_data)
+
+
+def _render_2d_pattern(validated_input, pattern_data, plot_type: str) -> dict:
+    """Render a 2D radiation pattern plot (polar or rectangular).
+
+    Extracts E/H plane cuts from the pattern data, calls the appropriate
+    renderer method, and returns the base64-encoded image response.
+
+    Args:
+        validated_input: Validated PlotRadiationPatternInput.
+        pattern_data: RadiationPatternData for the selected frequency.
+        plot_type: "polar" or "rectangular".
+
+    Returns:
+        A response dict with success/error envelope.
+    """
+    plane = validated_input.plane
+    fmt = validated_input.format
+
+    try:
+        # Extract primary plane data
+        if plane == "E":
+            angles, gains = _extract_e_plane_cut(pattern_data)
+            plane_label = "E-plane"
+            second_trace = None
+        elif plane == "H":
+            angles, gains = _extract_h_plane_cut(pattern_data)
+            plane_label = "H-plane"
+            second_trace = None
+        else:
+            # plane == "both": E-plane is primary, H-plane is second trace
+            angles, gains = _extract_e_plane_cut(pattern_data)
+            plane_label = "E-plane"
+            h_angles, h_gains = _extract_h_plane_cut(pattern_data)
+            second_trace = (h_angles, h_gains, "H-plane")
+    except ValueError as e:
+        return error_response(f"Pattern extraction failed: {str(e)}")
+
+    # Get the appropriate renderer
+    try:
+        renderer = get_renderer(plot_type)
+    except ValueError as e:
+        return error_response(str(e))
+
+    # Call the appropriate render method
+    try:
+        if plot_type == "polar":
+            result = renderer.render_polar_pattern(
+                angles_deg=angles,
+                gains_dbi=gains,
+                plane_label=plane_label,
+                second_trace=second_trace,
+                format=fmt,
+                watermark=_watermark_config,
+            )
+        else:
+            # rectangular
+            result = renderer.render_rectangular_pattern(
+                angles_deg=angles,
+                gains_dbi=gains,
+                plane_label=plane_label,
+                second_trace=second_trace,
+                format=fmt,
+                watermark=_watermark_config,
+            )
+    except Exception as e:
+        return error_response(
+            f"Rendering failed for plot type '{plot_type}': {str(e)}"
+        )
+
+    # Encode image bytes to base64
+    image_base64 = base64.b64encode(result.image_bytes).decode("ascii")
+
+    return success_response({
+        "image_base64": image_base64,
+        "mime_type": result.mime_type,
+        "dimensions": {
+            "width_px": result.width_px,
+            "height_px": result.height_px,
+        },
+    })
+
+
+def _render_3d_pattern(pattern_data) -> dict:
+    """Render a 3D radiation pattern surface plot.
+
+    Validates that the pattern forms a rectangular grid (≥4 theta × ≥4 phi),
+    builds the gain grid, calls PlotlyRenderer, and returns the HTML response.
+
+    Args:
+        pattern_data: RadiationPatternData for the selected frequency.
+
+    Returns:
+        A response dict with success/error envelope.
+    """
+    # Build sorted unique theta and phi arrays from pattern data
+    theta_set: set[float] = set()
+    phi_set: set[float] = set()
+    for pt in pattern_data.points:
+        theta_set.add(pt.elevation_deg)
+        phi_set.add(pt.azimuth_deg)
+
+    theta_deg = sorted(theta_set)
+    phi_deg = sorted(phi_set)
+
+    # Validate minimum grid dimensions (≥4 theta × ≥4 phi)
+    if len(theta_deg) < 4 or len(phi_deg) < 4:
+        return error_response(
+            f"Insufficient pattern data for 3D rendering. "
+            f"A full spherical pattern is required: at least 4 unique theta values "
+            f"× at least 4 unique phi values (minimum 16 points in a rectangular grid). "
+            f"Found {len(theta_deg)} theta × {len(phi_deg)} phi values."
+        )
+
+    # Build a lookup map for fast gain retrieval
+    # Key: (theta, phi) -> gain_dbi
+    gain_map: dict[tuple[float, float], float] = {}
+    for pt in pattern_data.points:
+        gain_map[(pt.elevation_deg, pt.azimuth_deg)] = pt.gain_dbi
+
+    # Validate that we have a complete rectangular grid
+    missing_points = 0
+    for t in theta_deg:
+        for p in phi_deg:
+            if (t, p) not in gain_map:
+                missing_points += 1
+
+    if missing_points > 0:
+        return error_response(
+            f"Radiation pattern data does not form a complete rectangular grid. "
+            f"Missing {missing_points} of {len(theta_deg) * len(phi_deg)} expected points. "
+            f"A full spherical pattern is required for 3D rendering."
+        )
+
+    # Build the gain_dbi_grid[theta_idx][phi_idx]
+    gain_dbi_grid: list[list[float]] = []
+    for t in theta_deg:
+        row: list[float] = []
+        for p in phi_deg:
+            row.append(gain_map[(t, p)])
+        gain_dbi_grid.append(row)
+
+    # Get the 3D renderer
+    try:
+        renderer = get_renderer("3d_surface")
+    except ValueError as e:
+        return error_response(str(e))
+
+    # Call the 3D surface render method
+    try:
+        result = renderer.render_3d_surface(
+            theta_deg=theta_deg,
+            phi_deg=phi_deg,
+            gain_dbi_grid=gain_dbi_grid,
+            watermark=_watermark_config,
+        )
+    except Exception as e:
+        return error_response(
+            f"Rendering failed for plot type '3d_surface': {str(e)}"
+        )
+
+    return success_response({
+        "content": result.html_content,
+        "content_type": result.content_type,
+    })
+
+
+def optimize_antenna(**kwargs) -> dict:
+    """Handle the optimize_antenna tool call.
+
+    Validates input via Pydantic, checks preconditions (antenna model exists),
+    then delegates to model_manager.optimize_antenna which orchestrates the
+    optimization loop (modify wire → rebuild context → simulate → evaluate metric).
+
+    Returns:
+        A response dict with success/error envelope containing optimization
+        results (optimal_value, achieved_metric, iterations, converged,
+        goal_satisfied, warnings) on success.
+    """
+    # --- Precondition: antenna model must exist ---
+    if not _state.has_model():
+        return error_response(
+            "No antenna model exists. Call create_antenna_model first."
+        )
+
+    # --- Input validation ---
+    try:
+        validated_input = OptimizeAntennaInput(**kwargs)
+    except ValidationError as e:
+        return error_response(str(e))
+    except Exception as e:
+        return error_response(f"Invalid input: {str(e)}")
+
+    # --- Delegate to model_manager ---
+    try:
+        return model_manager.optimize_antenna(validated_input, _state)
+    except Exception as e:
+        return error_response(f"Optimization error: {str(e)}")

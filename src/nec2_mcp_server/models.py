@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field, StrictInt, StrictFloat, field_validator, model_validator
 
@@ -677,3 +677,196 @@ class SimulationResults:
     impedance_data: List[ImpedancePoint]
     has_radiation_pattern: bool
     radiation_patterns: Dict[float, RadiationPatternData] = field(default_factory=dict)
+
+
+# =============================================================================
+# Task 1.5: Analysis & Visualization input models
+# Requirements: 1.3, 1.10, 1.11, 1.12, 2.1, 2.3, 2.4, 3.1, 3.4, 6.2, 6.3,
+#               6.4, 6.5, 7.1, 7.2, 7.3, 7.4, 7.7, 7.8
+# =============================================================================
+
+
+class GetBeamwidthInput(BaseModel):
+    """Input for the get_beamwidth tool.
+
+    frequency_mhz: optional positive float (auto-selected if omitted when single freq).
+    plane: which cut plane(s) to compute — "E", "H", or "both" (default "both").
+    threshold_db: gain drop in dB from peak used to define beamwidth edges.
+                  Must be > 0.0 and <= 40.0 (default 3.0).
+    """
+
+    frequency_mhz: Optional[float] = None
+    plane: Literal["E", "H", "both"] = "both"
+    threshold_db: float = Field(default=3.0, gt=0, le=40)
+
+    @field_validator("frequency_mhz")
+    @classmethod
+    def frequency_must_be_positive(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None:
+            if not math.isfinite(v):
+                raise ValueError(f"frequency_mhz must be a finite number, got {v}")
+            if v <= 0:
+                raise ValueError(f"frequency_mhz must be positive, got {v}")
+        return v
+
+    @field_validator("threshold_db")
+    @classmethod
+    def threshold_must_be_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError(f"threshold_db must be a finite number, got {v}")
+        return v
+
+
+class PlotImpedanceInput(BaseModel):
+    """Input for the plot_impedance tool.
+
+    plot_type: one of "swr_vs_freq", "smith_chart", "z_vs_freq".
+    format: output image format — "svg" (default) or "png".
+    reference_impedance: positive float (default 50.0 ohms) for SWR/Smith normalization.
+    """
+
+    plot_type: Literal["swr_vs_freq", "smith_chart", "z_vs_freq"]
+    format: Literal["svg", "png"] = "svg"
+    reference_impedance: float = Field(default=50.0, gt=0)
+
+    @field_validator("reference_impedance")
+    @classmethod
+    def reference_impedance_must_be_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError(f"reference_impedance must be a finite number, got {v}")
+        return v
+
+
+class PlotRadiationPatternInput(BaseModel):
+    """Input for the plot_radiation_pattern tool.
+
+    plot_type: one of "polar", "rectangular", "3d_surface".
+    frequency_mhz: optional positive float for frequency selection.
+    plane: which cut plane(s) — "E", "H", or "both" (default "both", 2D only).
+    format: output image format — "svg" (default) or "png" (2D only).
+    """
+
+    plot_type: Literal["polar", "rectangular", "3d_surface"]
+    frequency_mhz: Optional[float] = None
+    plane: Literal["E", "H", "both"] = "both"
+    format: Literal["svg", "png"] = "svg"
+
+    @field_validator("frequency_mhz")
+    @classmethod
+    def frequency_must_be_positive(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None:
+            if not math.isfinite(v):
+                raise ValueError(f"frequency_mhz must be a finite number, got {v}")
+            if v <= 0:
+                raise ValueError(f"frequency_mhz must be positive, got {v}")
+        return v
+
+
+class OptimizeAntennaParameterSpec(BaseModel):
+    """Parameter specification for the optimize_antenna tool.
+
+    wire_index: zero-based index of the wire to modify (>= 0).
+    property: which geometric property to vary.
+    bounds: two-element list [min, max] where min < max.
+    """
+
+    wire_index: StrictInt = Field(ge=0)
+    property: Literal["length", "height", "x1", "y1", "z1", "x2", "y2", "z2"]
+    bounds: Tuple[float, float]
+
+    @field_validator("bounds")
+    @classmethod
+    def bounds_must_be_valid(cls, v: Tuple[float, float]) -> Tuple[float, float]:
+        if len(v) != 2:
+            raise ValueError(f"bounds must have exactly 2 elements, got {len(v)}")
+        lower, upper = v
+        if not math.isfinite(lower):
+            raise ValueError(f"bounds lower value must be finite, got {lower}")
+        if not math.isfinite(upper):
+            raise ValueError(f"bounds upper value must be finite, got {upper}")
+        if lower >= upper:
+            raise ValueError(
+                f"bounds[0] must be strictly less than bounds[1], got [{lower}, {upper}]"
+            )
+        return v
+
+
+class OptimizeAntennaTargetSpec(BaseModel):
+    """Target specification for the optimize_antenna tool.
+
+    metric: one of "min_swr", "max_gain", "target_impedance".
+    frequency_mhz: positive float — frequency at which to evaluate metric.
+    threshold: optional goal satisfaction threshold (metric-specific validation).
+    target_real: required when metric is "target_impedance" (desired resistance in ohms).
+    target_imag: required when metric is "target_impedance" (desired reactance in ohms).
+    """
+
+    metric: Literal["min_swr", "max_gain", "target_impedance"]
+    frequency_mhz: float = Field(gt=0)
+    threshold: Optional[float] = None
+    target_real: Optional[float] = None
+    target_imag: Optional[float] = None
+
+    @field_validator("frequency_mhz")
+    @classmethod
+    def frequency_must_be_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError(f"frequency_mhz must be a finite number, got {v}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_threshold_and_targets(self) -> "OptimizeAntennaTargetSpec":
+        # Metric-specific threshold validation
+        if self.threshold is not None:
+            if not math.isfinite(self.threshold):
+                raise ValueError("threshold must be a finite number")
+            if self.metric == "min_swr" and self.threshold <= 1.0:
+                raise ValueError(
+                    "SWR threshold must be > 1.0, got {0}".format(self.threshold)
+                )
+            if self.metric == "max_gain" and not math.isfinite(self.threshold):
+                raise ValueError("Gain threshold must be a finite value")
+            if self.metric == "target_impedance" and self.threshold < 0.0:
+                raise ValueError(
+                    "Impedance distance threshold must be >= 0.0, got {0}".format(
+                        self.threshold
+                    )
+                )
+        # Conditional required fields for target_impedance
+        if self.metric == "target_impedance":
+            if self.target_real is None:
+                raise ValueError(
+                    "target_real is required when metric is 'target_impedance'"
+                )
+            if self.target_imag is None:
+                raise ValueError(
+                    "target_imag is required when metric is 'target_impedance'"
+                )
+        # Validate target_real and target_imag are finite if provided
+        if self.target_real is not None and not math.isfinite(self.target_real):
+            raise ValueError(f"target_real must be a finite number, got {self.target_real}")
+        if self.target_imag is not None and not math.isfinite(self.target_imag):
+            raise ValueError(f"target_imag must be a finite number, got {self.target_imag}")
+        return self
+
+
+class OptimizeAntennaInput(BaseModel):
+    """Input for the optimize_antenna tool.
+
+    parameter: which wire property to vary and its bounds.
+    target: optimization goal (metric, frequency, optional threshold).
+    tolerance: convergence criterion — stops when interval < tolerance (default 0.001).
+    max_iterations: maximum number of simulation evaluations (1-500, default 50).
+    """
+
+    parameter: OptimizeAntennaParameterSpec
+    target: OptimizeAntennaTargetSpec
+    tolerance: float = Field(default=0.001, gt=0)
+    max_iterations: StrictInt = Field(default=50, ge=1, le=500)
+
+    @field_validator("tolerance")
+    @classmethod
+    def tolerance_must_be_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError(f"tolerance must be a finite number, got {v}")
+        return v

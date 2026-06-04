@@ -41,9 +41,11 @@ Desktop.ini
 
 # Kiro local artifacts (keep specs for design documentation)
 .kiro/settings/
-.kiro/steering/
 .kiro/hooks/
 .kirograph/
+
+# Kiro MCP config (machine-specific)
+.kiro/settings/mcp.json
 
 # Hypothesis cache
 .hypothesis/

@@ -11,6 +11,8 @@ dependencies = [
     "pynec",
     "fastmcp",
     "pydantic",
+    "matplotlib>=3.7",
+    "plotly>=5.15",
 ]
 
 [project.optional-dependencies]

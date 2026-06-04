@@ -9,8 +9,9 @@ This module implements the core simulation logic:
 
 from __future__ import annotations
 
+import copy
 import math
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from .models import (
     CreateAntennaModelInput,
@@ -21,14 +22,17 @@ from .models import (
     LoadModelInput,
     ModelMetadata,
     NativeMetadataInput,
+    OptimizeAntennaInput,
     RadiationPatternData,
     RadiationPatternPoint,
     SaveModelInput,
     SimulationResults,
+    WireDefinition,
 )
 from .native_serializer import deserialize_native, NativeFormatError, serialize_native
 from .nec_formatter import format_nec_deck
 from .nec_parser import parse_nec_deck, NecParseError
+from .optimizer import golden_section_search
 from .response import error_response, success_response
 from .state import ServerState
 
@@ -812,3 +816,457 @@ def load_model(validated_input: LoadModelInput, state: ServerState) -> dict:
 
     # Should not be reachable due to Pydantic validation
     return error_response(f"Unsupported format: {validated_input.format}")
+
+
+# =============================================================================
+# Task 9.1: Optimizer orchestration
+# Requirements: 6.1, 6.3, 6.7, 6.8, 6.9, 6.10, 6.12, 6.13, 6.14
+# =============================================================================
+
+
+def _modify_wire_property(
+    model_input: CreateAntennaModelInput,
+    wire_index: int,
+    prop: str,
+    value: float,
+) -> CreateAntennaModelInput:
+    """Create a copy of model_input with one wire property modified.
+
+    For 'length': scales the wire symmetrically around its midpoint so
+    that the total wire length equals `value`.
+    For 'height': sets both z1 and z2 so the wire's midpoint Z is at `value`
+    (preserving the vertical extent).
+    For direct coordinates (x1, y1, z1, x2, y2, z2): sets the coordinate directly.
+
+    Args:
+        model_input: The current antenna model input definition.
+        wire_index: Index of the wire to modify.
+        prop: Property name to modify.
+        value: New value for the property.
+
+    Returns:
+        A new CreateAntennaModelInput with the wire property modified.
+    """
+    # Deep copy to avoid mutating the original
+    new_input = model_input.model_copy(deep=True)
+    wire = new_input.wires[wire_index]
+
+    if prop == "length":
+        # Scale wire endpoints symmetrically around midpoint
+        mx = (wire.x1 + wire.x2) / 2.0
+        my = (wire.y1 + wire.y2) / 2.0
+        mz = (wire.z1 + wire.z2) / 2.0
+        # Current direction vector
+        dx = wire.x2 - wire.x1
+        dy = wire.y2 - wire.y1
+        dz = wire.z2 - wire.z1
+        current_length = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if current_length == 0:
+            # Degenerate wire — cannot scale, set along X axis
+            wire.x1 = mx - value / 2.0
+            wire.x2 = mx + value / 2.0
+        else:
+            # Unit direction vector
+            ux = dx / current_length
+            uy = dy / current_length
+            uz = dz / current_length
+            half = value / 2.0
+            wire.x1 = mx - ux * half
+            wire.y1 = my - uy * half
+            wire.z1 = mz - uz * half
+            wire.x2 = mx + ux * half
+            wire.y2 = my + uy * half
+            wire.z2 = mz + uz * half
+    elif prop == "height":
+        # Shift both endpoints vertically so the midpoint Z equals value
+        current_mid_z = (wire.z1 + wire.z2) / 2.0
+        dz = value - current_mid_z
+        wire.z1 += dz
+        wire.z2 += dz
+    else:
+        # Direct coordinate assignment: x1, y1, z1, x2, y2, z2
+        setattr(wire, prop, value)
+
+    return new_input
+
+
+def _rebuild_context_and_simulate(
+    model_input: CreateAntennaModelInput,
+    frequency_mhz: float,
+    state: ServerState,
+) -> None:
+    """Rebuild a PyNEC context from model_input and simulate at one frequency.
+
+    Replaces the state's context and simulation results. Raises on failure.
+
+    Args:
+        model_input: Validated antenna model definition.
+        frequency_mhz: Single frequency at which to run the simulation.
+        state: Server state to update.
+
+    Raises:
+        RuntimeError: If PyNEC is unavailable or model/simulation fails.
+    """
+    if not PYNEC_AVAILABLE:
+        raise RuntimeError("PyNEC is not installed.")
+
+    # Rebuild context from scratch (same logic as create_model but inline
+    # to avoid the response envelope overhead)
+    context = PyNEC.nec_context()
+    geo = context.get_geometry()
+
+    for i, wire in enumerate(model_input.wires):
+        tag = i + 1
+        geo.wire(
+            tag,
+            wire.segments,
+            wire.x1, wire.y1, wire.z1,
+            wire.x2, wire.y2, wire.z2,
+            wire.radius,
+            1.0,
+            1.0,
+        )
+
+    ground = model_input.ground
+    ground_type = ground.type if ground else "free_space"
+    ground_flag = 0 if ground_type == "free_space" else 1
+    context.geometry_complete(ground_flag)
+
+    if ground_type == "free_space":
+        context.gn_card(-1, 0, 0, 0, 0, 0, 0, 0)
+    elif ground_type == "perfect":
+        context.gn_card(1, 0, 0, 0, 0, 0, 0, 0)
+    elif ground_type == "real":
+        context.gn_card(
+            2, 0,
+            ground.dielectric_constant,
+            ground.conductivity,
+            0, 0, 0, 0,
+        )
+
+    for source in model_input.sources:
+        wire_tag = source.wire_index + 1
+        context.ex_card(
+            0,
+            wire_tag,
+            source.segment_index,
+            0,
+            source.voltage_real,
+            source.voltage_imag,
+            0.0, 0.0, 0.0, 0.0,
+        )
+
+    if model_input.loads:
+        for load in model_input.loads:
+            wire_tag = load.wire_index + 1
+            context.ld_card(
+                0,
+                wire_tag,
+                load.segment_index,
+                load.segment_index,
+                load.resistance,
+                load.inductance,
+                load.capacitance,
+            )
+
+    # Run simulation at the single frequency
+    context.fr_card(0, 1, frequency_mhz, 0)
+    context.rp_card(0, 1, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    # Extract impedance
+    ipt = context.get_input_parameters(0)
+    z = ipt.get_impedance()
+    if hasattr(z, '__len__') and len(z) > 0:
+        r = z[0].real
+        x = z[0].imag
+    else:
+        r = complex(z).real
+        x = complex(z).imag
+
+    # Store updated state
+    state.context = context
+    state.rp_call_count = 1
+    state.model_input = model_input
+
+    impedance_data = [ImpedancePoint(
+        frequency_mhz=frequency_mhz,
+        resistance_ohms=r,
+        reactance_ohms=x,
+    )]
+    state.simulation_results = SimulationResults(
+        frequencies_mhz=[frequency_mhz],
+        impedance_data=impedance_data,
+        has_radiation_pattern=False,
+        radiation_patterns={},
+    )
+
+
+def _get_swr_from_state(state: ServerState, frequency_mhz: float, ref_z: float = 50.0) -> float:
+    """Extract SWR at the given frequency from state's simulation results."""
+    results = state.simulation_results
+    for pt in results.impedance_data:
+        if abs(pt.frequency_mhz - frequency_mhz) < 1e-6:
+            return _calculate_swr(pt.resistance_ohms, pt.reactance_ohms, ref_z)
+    raise RuntimeError(f"No impedance data at {frequency_mhz} MHz")
+
+
+def _get_impedance_from_state(state: ServerState, frequency_mhz: float) -> tuple:
+    """Extract (resistance, reactance) at the given frequency from state."""
+    results = state.simulation_results
+    for pt in results.impedance_data:
+        if abs(pt.frequency_mhz - frequency_mhz) < 1e-6:
+            return (pt.resistance_ohms, pt.reactance_ohms)
+    raise RuntimeError(f"No impedance data at {frequency_mhz} MHz")
+
+
+def _get_max_gain_from_state(state: ServerState, frequency_mhz: float) -> float:
+    """Get maximum gain (dBi) at the given frequency from radiation pattern data.
+
+    For gain optimization, we need to run get_radiation_pattern to have pattern
+    data. During optimizer iterations, we run a minimal radiation pattern
+    computation to get the max gain.
+    """
+    # Run a radiation pattern computation on the current context
+    context = state.context
+    # We need an rp_card call to get gain data
+    # Use a coarse 10-degree resolution for speed during optimization
+    n_theta = 19  # 0 to 180 step 10
+    n_phi = 37    # 0 to 360 step 10
+
+    context.fr_card(0, 1, frequency_mhz, 0)
+    context.rp_card(
+        0,        # normal mode
+        n_theta,  # number of theta angles
+        n_phi,    # number of phi angles
+        0, 0, 0, 0,
+        0.0,      # theta start
+        0.0,      # phi start
+        10.0,     # theta increment
+        10.0,     # phi increment
+        0.0, 0.0,
+    )
+
+    rp_idx = state.rp_call_count
+    state.rp_call_count += 1
+
+    rp = context.get_radiation_pattern(rp_idx)
+    gains = rp.get_gain()
+
+    max_gain = -999.0
+    for row in gains:
+        for val in row:
+            if val > max_gain:
+                max_gain = val
+
+    return max_gain
+
+
+def _make_swr_objective(
+    original_model_input: CreateAntennaModelInput,
+    state: ServerState,
+    wire_index: int,
+    prop: str,
+    frequency_mhz: float,
+) -> Callable[[float], float]:
+    """Create an objective function for min_swr optimization.
+
+    Returns a function that modifies the wire, rebuilds the model, simulates,
+    and returns the SWR value. On failure, returns the penalty value 999.0.
+    """
+    def objective(param_value: float) -> float:
+        modified_input = _modify_wire_property(
+            original_model_input, wire_index, prop, param_value
+        )
+        _rebuild_context_and_simulate(modified_input, frequency_mhz, state)
+        return _get_swr_from_state(state, frequency_mhz)
+
+    return objective
+
+
+def _make_gain_objective(
+    original_model_input: CreateAntennaModelInput,
+    state: ServerState,
+    wire_index: int,
+    prop: str,
+    frequency_mhz: float,
+) -> Callable[[float], float]:
+    """Create an objective function for max_gain optimization.
+
+    Returns a function that modifies the wire, rebuilds the model, simulates,
+    and returns the negated gain (since golden_section_search minimizes).
+    On failure, returns the penalty value 999.0 (which represents very bad
+    since we're minimizing the negated gain).
+    """
+    def objective(param_value: float) -> float:
+        modified_input = _modify_wire_property(
+            original_model_input, wire_index, prop, param_value
+        )
+        _rebuild_context_and_simulate(modified_input, frequency_mhz, state)
+        gain = _get_max_gain_from_state(state, frequency_mhz)
+        return -gain  # Negate: golden_section_search minimizes
+
+    return objective
+
+
+def _make_impedance_objective(
+    original_model_input: CreateAntennaModelInput,
+    state: ServerState,
+    wire_index: int,
+    prop: str,
+    frequency_mhz: float,
+    target_real: float,
+    target_imag: float,
+) -> Callable[[float], float]:
+    """Create an objective function for target_impedance optimization.
+
+    Returns a function that modifies the wire, rebuilds the model, simulates,
+    and returns the Euclidean distance between actual and target impedance.
+    On failure, returns the penalty value 999999.0.
+    """
+    def objective(param_value: float) -> float:
+        modified_input = _modify_wire_property(
+            original_model_input, wire_index, prop, param_value
+        )
+        _rebuild_context_and_simulate(modified_input, frequency_mhz, state)
+        r, x = _get_impedance_from_state(state, frequency_mhz)
+        return math.sqrt((r - target_real) ** 2 + (x - target_imag) ** 2)
+
+    return objective
+
+
+def optimize_antenna(validated_input: OptimizeAntennaInput, state: ServerState) -> dict:
+    """Orchestrate single-parameter antenna optimization.
+
+    Validates preconditions, builds the appropriate objective function,
+    runs golden section search, restores the model to optimal state,
+    and computes goal satisfaction.
+
+    Args:
+        validated_input: Validated optimization input parameters.
+        state: Server state containing the current antenna model.
+
+    Returns:
+        A success_response with optimization results, or error_response on failure.
+    """
+    # Precondition: model must exist
+    if not state.has_model():
+        return error_response(
+            "No antenna model exists. Call create_antenna_model first."
+        )
+
+    if not PYNEC_AVAILABLE:
+        return error_response("PyNEC is not installed. Cannot run optimization.")
+
+    # Validate wire_index is in range
+    model_input = state.model_input
+    if model_input is None:
+        return error_response(
+            "No model input available. The model must be created via "
+            "create_antenna_model (not loaded from an incomplete source)."
+        )
+
+    wire_count = len(model_input.wires)
+    wire_index = validated_input.parameter.wire_index
+    if wire_index >= wire_count:
+        return error_response(
+            f"wire_index {wire_index} is out of range. "
+            f"Valid range is 0 to {wire_count - 1} "
+            f"({wire_count} wire{'s' if wire_count != 1 else ''} in model)."
+        )
+
+    prop = validated_input.parameter.property
+    bounds = validated_input.parameter.bounds
+    a, b = bounds[0], bounds[1]
+    frequency_mhz = validated_input.target.frequency_mhz
+    metric = validated_input.target.metric
+    tolerance = validated_input.tolerance
+    max_iterations = validated_input.max_iterations
+
+    # Determine penalty value based on metric
+    if metric == "min_swr":
+        penalty_value = 999.0
+    elif metric == "max_gain":
+        penalty_value = 999.0  # High value when minimizing negated gain
+    elif metric == "target_impedance":
+        penalty_value = 999999.0
+    else:
+        return error_response(f"Unknown metric: {metric}")
+
+    # Build the objective function
+    # Keep a reference to the original model input for rebuilding
+    original_model_input = model_input.model_copy(deep=True)
+
+    if metric == "min_swr":
+        objective = _make_swr_objective(
+            original_model_input, state, wire_index, prop, frequency_mhz
+        )
+    elif metric == "max_gain":
+        objective = _make_gain_objective(
+            original_model_input, state, wire_index, prop, frequency_mhz
+        )
+    elif metric == "target_impedance":
+        target_real = validated_input.target.target_real
+        target_imag = validated_input.target.target_imag
+        objective = _make_impedance_objective(
+            original_model_input, state, wire_index, prop, frequency_mhz,
+            target_real, target_imag,
+        )
+
+    # Run the optimizer
+    result = golden_section_search(
+        objective=objective,
+        a=a,
+        b=b,
+        tolerance=tolerance,
+        max_iterations=max_iterations,
+        penalty_value=penalty_value,
+    )
+
+    # Check if all simulations failed (achieved metric equals penalty value)
+    all_failed = (result.achieved_metric == penalty_value and len(result.warnings) > 0)
+    if all_failed and result.iterations == len(result.warnings):
+        return error_response(
+            "Optimization could not be performed: all simulation evaluations "
+            "failed within the specified bounds. No valid results were obtained."
+        )
+
+    # Restore model to optimal state
+    try:
+        optimal_input = _modify_wire_property(
+            original_model_input, wire_index, prop, result.optimal_value
+        )
+        _rebuild_context_and_simulate(optimal_input, frequency_mhz, state)
+    except Exception:
+        # If final rebuild fails, still return the result but note it
+        result.warnings.append(
+            "Failed to restore model to optimal state after optimization."
+        )
+
+    # Compute the achieved metric (un-negate for gain)
+    achieved_metric = result.achieved_metric
+    if metric == "max_gain":
+        achieved_metric = -achieved_metric  # Un-negate: return actual gain in dBi
+
+    # Compute goal_satisfied
+    threshold = validated_input.target.threshold
+    goal_satisfied: Optional[bool] = None
+    if threshold is not None:
+        if metric == "min_swr":
+            goal_satisfied = achieved_metric <= threshold
+        elif metric == "max_gain":
+            goal_satisfied = achieved_metric >= threshold
+        elif metric == "target_impedance":
+            goal_satisfied = achieved_metric <= threshold
+
+    # Build response
+    response_data: dict = {
+        "optimal_value": result.optimal_value,
+        "achieved_metric": achieved_metric,
+        "iterations": result.iterations,
+        "converged": result.converged,
+        "goal_satisfied": goal_satisfied,
+    }
+    if result.warnings:
+        response_data["warnings"] = result.warnings
+
+    return success_response(response_data)

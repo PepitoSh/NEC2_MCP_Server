@@ -1,27 +1,47 @@
 # NEC2 MCP Server — Integration Guide
 
-This document describes the `nec2-mcp-server` package for use in projects that consume it as an MCP tool provider. It covers what the server does, how to configure it, the tool API surface, and usage patterns for LLM-based orchestration.
+This document describes the `nec2-mcp-server` package (v0.2.0) for use in projects that consume it as an MCP tool provider. It covers what the server does, how to configure it, the tool API surface, and usage patterns for LLM-based orchestration.
 
 ## What It Is
 
 A Model Context Protocol (MCP) server that wraps the NEC2 electromagnetic simulation engine. It lets any MCP-compatible client (LLM agents, chat interfaces, orchestrators) create wire antenna models, run frequency-domain simulations, and retrieve radiation pattern and impedance data — all through structured JSON tool calls.
 
-The server runs as a standalone process communicating over **stdio** (JSON-RPC). It requires no GUI, no configuration files, and no network access.
+The server runs as a standalone process communicating over **stdio** (JSON-RPC). It requires no GUI and no network access. Optional configuration (e.g., watermark settings in v0.3.0+) may be passed via constructor arguments or environment variables.
 
 ## Installation
 
-The package is published as `nec2-mcp-server`. Install it (and its dependencies) into your Python environment:
+### From Source (Current — Required for Windows)
+
+PyNEC does not publish pre-built Windows wheels. Use the provided installer:
+
+```bash
+git clone --recursive <repo-url>
+cd NEC2_MCP_Server
+install.bat          # Clones PyNEC, builds C++ bindings, installs dependencies
+```
+
+**Prerequisites:** Python ≥ 3.10, Visual Studio with C++ Desktop Development workload, SWIG.
+
+### From PyPI (Future)
+
+Once the package is published:
 
 ```bash
 pip install nec2-mcp-server
 ```
 
-Dependencies (installed automatically):
+> **Note**: Even from PyPI, `pynec` requires a C++ compiler during installation. On Linux/macOS, a standard `gcc`/`clang` toolchain suffices.
+
+### Runtime Dependencies (v0.2.0)
+
 - `pynec` — NEC2++ C++ bindings for Python
 - `fastmcp` — MCP server framework
 - `pydantic` — Input validation
 
-> **Note**: `pynec` requires a C++ compiler during installation. On Windows, this means Visual Studio with the C++ Desktop Development workload. On Linux/macOS, a standard `gcc`/`clang` toolchain suffices.
+### Additional Dependencies (v0.3.0, not yet required)
+
+- `matplotlib` ≥ 3.7 — 2D plot rendering (SVG/PNG)
+- `plotly` ≥ 5.15 — 3D radiation pattern rendering (HTML)
 
 ## Running the Server
 
@@ -55,9 +75,9 @@ Add this to your MCP client configuration (e.g., `.kiro/settings/mcp.json`, Clau
 }
 ```
 
-## Tools API Reference
+## Tools API Reference (v0.2.0)
 
-The server exposes six tools. All responses use a consistent envelope:
+The server currently exposes six tools. All responses use a consistent envelope:
 
 ```json
 {"success": true, "data": { ... }}
@@ -318,7 +338,75 @@ For multi-user deployments, spawn one `python -m nec2_mcp_server` process per ac
 
 ## License
 
-GPLv2 (inherited from PyNEC/NEC2++). For SaaS deployments where no software is distributed to users, the copyleft obligation does not apply.
+GPLv2 (inherited from PyNEC/NEC2++). The copyleft obligations depend on your deployment model and distribution method. Consult legal counsel for your specific use case. Note that for typical SaaS deployments where no software binary is distributed to end users, many interpretations hold that the copyleft obligation does not trigger — but this is not legal advice.
+
+## Coming in v0.3.0 — Analysis & Visualization
+
+The next release adds four new tools for analysis, plotting, and optimization:
+
+### `get_beamwidth`
+Compute -3 dB (or configurable threshold) beamwidth in E-plane, H-plane, or both.
+- Inputs: `frequency_mhz`, `plane` (E/H/both), `threshold_db` (default 3)
+- Returns: `beamwidth_deg`, `beam_center_deg`, `directivity_dbi` per plane
+- Prerequisite: `run_simulation` + `get_radiation_pattern` at the target frequency
+
+### `plot_impedance`
+Generate SWR vs frequency, Smith chart, or impedance vs frequency plots.
+- Inputs: `plot_type` (swr_vs_freq / smith_chart / z_vs_freq), `format` (svg/png, default svg), `reference_impedance` (default 50Ω)
+- Returns: base64-encoded SVG/PNG image, MIME type, dimensions (default 800×600)
+- Prerequisite: `run_simulation` (≥2 frequency points)
+
+### `plot_radiation_pattern`
+Generate 2D polar/rectangular patterns (SVG/PNG) or interactive 3D surface (HTML).
+- Inputs: `plot_type` (polar / rectangular / 3d_surface), `frequency_mhz`, `plane` (E/H/both, 2D only), `format` (svg/png, 2D only)
+- 2D returns: base64-encoded image
+- 3D returns: self-contained HTML with embedded Plotly.js (EZNEC-style "balloon" display, rotatable/zoomable)
+- 3D surface: normalized linear power gain (peak=1.0, min=0.01 for nulls), colored by dBi
+- Prerequisite: `run_simulation` + `get_radiation_pattern` at the target frequency
+
+### `optimize_antenna`
+Iteratively adjust one antenna parameter to minimize SWR, maximize gain, or reach a target impedance.
+- Inputs: `parameter` (wire_index, property, bounds), `target` (metric, frequency_mhz, optional threshold), `tolerance`, `max_iterations`
+- Algorithm: Golden section search (no scipy dependency)
+- Returns: `optimal_value`, `achieved_metric`, `iterations`, `converged`, `goal_satisfied` (vs threshold)
+- Leaves model in optimal state after completion
+- Prerequisite: `create_antenna_model`
+
+### Architecture Notes for Consuming App
+
+- **PlotRenderer abstraction**: All rendering goes through a protocol interface. The consuming app never sees matplotlib/plotly directly. Backends are swappable via factory.
+- **Watermark support**: Optional server-level configuration (text or image, low opacity). Applied consistently to all plot outputs when enabled.
+- **Antenna templates are YOUR job**: The MCP server does not provide templates. The AI agent in AntennaLab.app computes wire coordinates from design formulas and calls `create_antenna_model`. Template definitions belong in the app's knowledgebase/database. See `ANTENNA_TEMPLATES_SPEC.md`.
+- **Optimizer finds local optima**: Golden section search assumes unimodality within the bracket. The AI agent should set bounds that bracket the expected optimum using domain knowledge.
+- **Pattern data lifecycle**: `get_beamwidth` and `plot_radiation_pattern` require a prior `get_radiation_pattern` call at the target frequency. Pattern data is generated on demand, not automatically by `run_simulation`.
+
+### Updated MCP Client Configuration (v0.3.0)
+
+```json
+{
+  "mcpServers": {
+    "nec2-antenna-sim": {
+      "command": "python",
+      "args": ["-m", "nec2_mcp_server"],
+      "disabled": false,
+      "autoApprove": [
+        "create_antenna_model",
+        "run_simulation",
+        "get_radiation_pattern",
+        "get_impedance",
+        "save_model",
+        "load_model",
+        "get_beamwidth",
+        "plot_impedance",
+        "plot_radiation_pattern",
+        "optimize_antenna"
+      ]
+    }
+  }
+}
+```
+
+---
 
 ## Example: Half-Wave Dipole at 146 MHz
 

@@ -1,19 +1,22 @@
 """MCP Server entry point for the NEC2 Antenna Simulation server.
 
-Creates a FastMCP instance, registers all four tools, and runs over stdio transport.
+Creates a FastMCP instance, registers all tools, and runs over stdio transport.
 At startup, verifies that PyNEC is importable — exits with code 1 if not.
+Loads optional watermark configuration from environment variables.
 
-Requirements: 5.1, 5.2, 5.3, 5.4
+Requirements: 5.1, 5.2, 5.3, 5.4, 7.1, 8.7, 8.8
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import List, Optional
 
 from fastmcp import FastMCP
 
 from .state import ServerState
+from .renderers.watermark import WatermarkConfig
 from . import tools
 
 # ---------------------------------------------------------------------------
@@ -30,6 +33,78 @@ except ImportError:
     sys.exit(1)
 
 # ---------------------------------------------------------------------------
+# Watermark configuration from environment variables (Requirements 8.7, 8.8)
+# ---------------------------------------------------------------------------
+
+
+def _load_watermark_config() -> Optional[WatermarkConfig]:
+    """Load and validate watermark configuration from environment variables.
+
+    Environment variables:
+        NEC2_WATERMARK_TEXT — text for watermark (mutually exclusive with image)
+        NEC2_WATERMARK_IMAGE_BASE64 — base64 image (mutually exclusive with text)
+        NEC2_WATERMARK_OPACITY — opacity (0.05-0.5, default 0.15)
+        NEC2_WATERMARK_POSITION — position enum (default "bottom_right")
+        NEC2_WATERMARK_FONT_SIZE_PX — font size for text watermarks (default 10)
+
+    Returns:
+        A validated WatermarkConfig instance, or None if no watermark is configured.
+
+    Raises:
+        SystemExit: If the environment variables are set but invalid.
+    """
+    text = os.environ.get("NEC2_WATERMARK_TEXT")
+    image_base64 = os.environ.get("NEC2_WATERMARK_IMAGE_BASE64")
+
+    # If neither is set, watermark is disabled (opt-in per requirement 8.8)
+    if text is None and image_base64 is None:
+        return None
+
+    # Build config kwargs from environment
+    config_kwargs: dict = {}
+    if text is not None:
+        config_kwargs["text"] = text
+    if image_base64 is not None:
+        config_kwargs["image_base64"] = image_base64
+
+    opacity_str = os.environ.get("NEC2_WATERMARK_OPACITY")
+    if opacity_str is not None:
+        try:
+            config_kwargs["opacity"] = float(opacity_str)
+        except ValueError:
+            print(
+                f"ERROR: NEC2_WATERMARK_OPACITY must be a number, got: {opacity_str!r}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    position = os.environ.get("NEC2_WATERMARK_POSITION")
+    if position is not None:
+        config_kwargs["position"] = position
+
+    font_size_str = os.environ.get("NEC2_WATERMARK_FONT_SIZE_PX")
+    if font_size_str is not None:
+        try:
+            config_kwargs["font_size_px"] = int(font_size_str)
+        except ValueError:
+            print(
+                f"ERROR: NEC2_WATERMARK_FONT_SIZE_PX must be an integer, got: {font_size_str!r}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    # Validate via Pydantic model
+    try:
+        return WatermarkConfig(**config_kwargs)
+    except Exception as e:
+        print(
+            f"ERROR: Invalid watermark configuration: {e}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
 # Server and state initialization
 # ---------------------------------------------------------------------------
 mcp = FastMCP(name="nec2-antenna-sim")
@@ -37,6 +112,10 @@ mcp = FastMCP(name="nec2-antenna-sim")
 # Create a shared ServerState and inject it into the tools module
 _state = ServerState()
 tools.set_state(_state)
+
+# Load watermark config from environment and pass to tools module
+_watermark_config = _load_watermark_config()
+tools.set_watermark_config(_watermark_config)
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +281,140 @@ def load_model(format: str, content: str) -> dict:
         Response envelope with model metadata or error.
     """
     return tools.load_model(format=format, content=content)
+
+
+@mcp.tool()
+def get_beamwidth(
+    frequency_mhz: Optional[float] = None,
+    plane: str = "both",
+    threshold_db: float = 3.0,
+) -> dict:
+    """Compute antenna beamwidth from existing radiation pattern data.
+
+    Calculates the angular width of the main lobe at a specified threshold
+    below peak gain, in the E-plane, H-plane, or both.
+
+    Args:
+        frequency_mhz: Frequency in MHz to analyze. If omitted, auto-selects
+                       when only one frequency has pattern data available.
+        plane: Which plane(s) to compute beamwidth for. One of "E", "H",
+               or "both" (default "both").
+        threshold_db: Gain drop in dB from peak that defines the beamwidth
+                      edges. Must be > 0 and <= 40. Default is 3.0 (-3dB beamwidth).
+
+    Returns:
+        Response envelope with beamwidth data (beamwidth_deg, beam_center_deg,
+        directivity_dbi) for each requested plane, or error.
+    """
+    kwargs: dict = {}
+    if frequency_mhz is not None:
+        kwargs["frequency_mhz"] = frequency_mhz
+    kwargs["plane"] = plane
+    kwargs["threshold_db"] = threshold_db
+    return tools.get_beamwidth(**kwargs)
+
+
+@mcp.tool()
+def plot_impedance(
+    plot_type: str,
+    format: str = "svg",
+    reference_impedance: float = 50.0,
+) -> dict:
+    """Generate an impedance-related plot from simulation results.
+
+    Produces SWR vs frequency, Smith chart, or impedance vs frequency plots
+    as SVG (default) or PNG images.
+
+    Args:
+        plot_type: Type of impedance plot to generate. One of "swr_vs_freq",
+                   "smith_chart", or "z_vs_freq".
+        format: Output image format - "svg" (default) or "png".
+        reference_impedance: Reference impedance in ohms for SWR calculation
+                             and Smith chart normalization. Default 50.0. Must be positive.
+
+    Returns:
+        Response envelope with base64-encoded image data, MIME type, and
+        dimensions on success, or error.
+    """
+    kwargs: dict = {"plot_type": plot_type, "format": format}
+    kwargs["reference_impedance"] = reference_impedance
+    return tools.plot_impedance(**kwargs)
+
+
+@mcp.tool()
+def plot_radiation_pattern(
+    plot_type: str,
+    frequency_mhz: Optional[float] = None,
+    plane: str = "both",
+    format: str = "svg",
+) -> dict:
+    """Generate a radiation pattern plot from simulation results.
+
+    Produces 2D polar or rectangular plots (SVG/PNG) or an interactive
+    3D surface visualization (self-contained HTML).
+
+    Args:
+        plot_type: Type of radiation pattern plot. One of "polar",
+                   "rectangular", or "3d_surface".
+        frequency_mhz: Frequency in MHz to plot. If omitted and only one
+                       frequency exists in results, that frequency is used.
+                       Required when multiple frequencies exist.
+        plane: Which cut plane to plot for 2D types. One of "E", "H",
+               or "both" (default "both"). Ignored for 3d_surface.
+        format: Output image format for 2D plots - "svg" (default) or "png".
+                Ignored for 3d_surface (always returns HTML).
+
+    Returns:
+        Response envelope with base64-encoded image (2D) or HTML content (3D)
+        on success, or error.
+    """
+    kwargs: dict = {"plot_type": plot_type}
+    if frequency_mhz is not None:
+        kwargs["frequency_mhz"] = frequency_mhz
+    kwargs["plane"] = plane
+    kwargs["format"] = format
+    return tools.plot_radiation_pattern(**kwargs)
+
+
+@mcp.tool()
+def optimize_antenna(
+    parameter: dict,
+    target: dict,
+    tolerance: Optional[float] = None,
+    max_iterations: Optional[int] = None,
+) -> dict:
+    """Optimize a single antenna parameter against a target metric.
+
+    Iteratively adjusts one geometric property of a wire to minimize SWR,
+    maximize gain, or reach a target impedance using golden section search.
+
+    Args:
+        parameter: Required object specifying what to vary. Must include:
+                   wire_index (int, 0-based), property (one of "length",
+                   "height", "x1", "y1", "z1", "x2", "y2", "z2"), and
+                   bounds ([min, max] in meters, min < max).
+        target: Required object specifying the optimization goal. Must include:
+                metric (one of "min_swr", "max_gain", "target_impedance"),
+                frequency_mhz (positive float). Optional: threshold (goal
+                satisfaction threshold), target_real and target_imag (required
+                for "target_impedance" metric).
+        tolerance: Optional convergence criterion in meters (positive float,
+                   default 0.001). Optimization stops when search interval
+                   is smaller than tolerance.
+        max_iterations: Optional maximum number of simulation evaluations
+                        (integer 1-500, default 50).
+
+    Returns:
+        Response envelope with optimization results (optimal_value,
+        achieved_metric, iterations, converged, goal_satisfied, warnings)
+        or error.
+    """
+    kwargs: dict = {"parameter": parameter, "target": target}
+    if tolerance is not None:
+        kwargs["tolerance"] = tolerance
+    if max_iterations is not None:
+        kwargs["max_iterations"] = max_iterations
+    return tools.optimize_antenna(**kwargs)
 
 
 # ---------------------------------------------------------------------------
