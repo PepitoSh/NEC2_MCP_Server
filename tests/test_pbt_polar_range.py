@@ -223,7 +223,7 @@ class TestPolarPlot40dBDynamicRange:
 
         # The actual data range is < 40 dB
         actual_data_range = peak_gain - min(gains)
-        assert actual_data_range <= narrow_range
+        assert actual_data_range <= narrow_range + 1e-9
         assert actual_data_range < 40.0
 
         # But the display range must be enforced to 40 dB

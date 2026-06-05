@@ -13,6 +13,7 @@ This applies to both `get_beamwidth` and `plot_radiation_pattern` tools.
 """
 
 import math
+from unittest.mock import patch
 
 import hypothesis.strategies as st
 from hypothesis import given, settings
@@ -25,6 +26,21 @@ from nec2_mcp_server.models import (
     SimulationResults,
 )
 from nec2_mcp_server.state import ServerState
+
+
+# =============================================================================
+# Mock renderer that returns a minimal valid result without matplotlib overhead
+# =============================================================================
+
+
+def _fake_render_2d_pattern(validated_input, pattern_data, plot_type):
+    """Bypass matplotlib rendering — return a canned success response."""
+    from nec2_mcp_server.response import success_response
+    return success_response({
+        "image_base64": "PHN2Zz48L3N2Zz4=",
+        "mime_type": "image/svg+xml",
+        "dimensions": {"width_px": 800, "height_px": 600},
+    })
 
 
 # =============================================================================
@@ -133,8 +149,9 @@ def test_single_frequency_auto_selects_get_beamwidth(freq: float):
     )
 
 
-@settings(max_examples=50, deadline=None)
+@settings(max_examples=50)
 @given(freq=frequency_strategy)
+@patch("nec2_mcp_server.tools._render_2d_pattern", _fake_render_2d_pattern)
 def test_single_frequency_auto_selects_plot_radiation_pattern(freq: float):
     """Property: when exactly one frequency has pattern data and frequency_mhz is
     not specified, plot_radiation_pattern auto-selects that frequency (no error).
@@ -144,18 +161,14 @@ def test_single_frequency_auto_selects_plot_radiation_pattern(freq: float):
     state = _make_state_with_patterns([freq])
     tools.set_state(state)
 
-    # Call without frequency_mhz — use polar plot type (2D, doesn't need renderer)
-    # We test only the frequency selection logic, so we just check success
+    # Call without frequency_mhz — renderer is mocked so this tests selection only
     result = tools.plot_radiation_pattern(plot_type="polar", plane="E")
 
-    # The result should succeed (frequency was selected) or fail for rendering
-    # reasons only (not frequency-related). Check it didn't fail due to frequency.
-    if not result["success"]:
-        # The only acceptable failure is a rendering error, not frequency selection
-        assert "frequency" not in result["error"].lower() or "Multiple" not in result["error"], (
-            f"Expected frequency auto-selection to work for single frequency {freq}, "
-            f"got frequency-related error: {result['error']}"
-        )
+    # The result should succeed (frequency was selected)
+    assert result["success"] is True, (
+        f"Expected frequency auto-selection to work for single frequency {freq}, "
+        f"got error: {result.get('error')}"
+    )
 
 
 @settings(max_examples=50)
@@ -235,8 +248,9 @@ def test_specified_frequency_selects_correctly_get_beamwidth(data):
     )
 
 
-@settings(max_examples=50, deadline=None)
+@settings(max_examples=50)
 @given(data=st.data())
+@patch("nec2_mcp_server.tools._render_2d_pattern", _fake_render_2d_pattern)
 def test_specified_frequency_selects_correctly_plot_radiation_pattern(data):
     """Property: when frequency_mhz is specified and exists in the data,
     plot_radiation_pattern uses that frequency.
@@ -253,21 +267,13 @@ def test_specified_frequency_selects_correctly_plot_radiation_pattern(data):
     state = _make_state_with_patterns(frequencies)
     tools.set_state(state)
 
-    # Call with explicit frequency_mhz
+    # Call with explicit frequency_mhz — renderer is mocked
     result = tools.plot_radiation_pattern(
         plot_type="polar", frequency_mhz=selected_freq, plane="E"
     )
 
-    # The result should succeed (frequency was found) or fail for rendering
-    # reasons only (not frequency-related)
-    if not result["success"]:
-        # Should not be a frequency-not-found or frequency selection error
-        error_lower = result["error"].lower()
-        assert "no radiation pattern data for frequency" not in error_lower, (
-            f"Expected frequency {selected_freq} to be found in data, "
-            f"got: {result['error']}"
-        )
-        assert "multiple frequencies" not in error_lower, (
-            f"Should not get multiple-frequency error when frequency is specified, "
-            f"got: {result['error']}"
-        )
+    # The result should succeed (frequency was found)
+    assert result["success"] is True, (
+        f"Expected frequency {selected_freq} to be found in data, "
+        f"got: {result.get('error')}"
+    )

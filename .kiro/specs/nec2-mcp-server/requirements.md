@@ -112,9 +112,9 @@ This document defines the requirements for an MCP (Model Context Protocol) serve
 4. THE MCP_Server SHALL return all frequency values as floating-point numbers in MHz
 5. THE MCP_Server SHALL return radiation pattern data as an array of objects, each containing "azimuth_deg" (float, degrees), "elevation_deg" (float, degrees), and "gain_dbi" (float, dBi) fields
 6. THE MCP_Server SHALL return impedance data as an array of objects, each containing "frequency_mhz" (float), "resistance_ohms" (float), "reactance_ohms" (float), and "swr" (float, value greater than or equal to 1.0) fields
-7. IF a simulation produces a convergence warning from the NEC2 engine, THEN THE MCP_Server SHALL include a "warnings" array in the response where each entry contains the warning type and the affected frequency in MHz
+7. IF the NEC2 solver produces evidence of convergence failure (detected via the negative-resistance heuristic: a passive antenna reporting negative resistance indicates the solver did not converge properly), THEN THE MCP_Server SHALL include a "warnings" array in the `run_simulation` response where each entry contains the warning type ("convergence") and the affected frequency in MHz. NOTE: PyNEC does not expose NEC2's internal convergence warning flags; negative resistance is the only reliable heuristic available through the Python bindings.
 8. THE MCP_Server SHALL wrap every tool response in a JSON object containing a "success" boolean field, and either a "data" field (on success) or an "error" field with a human-readable message (on failure)
-9. IF a simulation produces no radiation pattern data points for a requested angular range, THEN THE MCP_Server SHALL return the radiation pattern array containing metadata entries that explain the absence of data for the requested range
+9. IF a simulation produces no radiation pattern data points for a requested angular range, THEN THE MCP_Server SHALL return an error response indicating that the requested angular range produced no data points
 
 
 ## Implementation Notes

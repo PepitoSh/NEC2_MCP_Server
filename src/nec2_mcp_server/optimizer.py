@@ -18,6 +18,7 @@ class OptimizationResult:
     achieved_metric: float
     iterations: int
     converged: bool
+    all_failed: bool = False
     warnings: list[str] = field(default_factory=list)
 
 
@@ -58,6 +59,7 @@ def golden_section_search(
 
     warnings: list[str] = []
     iterations = 0
+    failure_count = 0
 
     # Track the best value seen across all evaluations
     best_value: float | None = None
@@ -65,13 +67,14 @@ def golden_section_search(
 
     def _evaluate(x: float) -> float:
         """Evaluate objective, handling exceptions with penalty."""
-        nonlocal best_value, best_metric, iterations
+        nonlocal best_value, best_metric, iterations, failure_count
         iterations += 1
         try:
             metric = objective(x)
         except Exception as e:
             warnings.append(f"Simulation failed at iteration {iterations}: {e}")
             metric = penalty_value
+            failure_count += 1
 
         # Track the overall best
         if best_metric is None or metric < best_metric:
@@ -111,10 +114,14 @@ def golden_section_search(
     assert best_value is not None
     assert best_metric is not None
 
+    # Determine if ALL evaluations failed (every one raised an exception)
+    all_failed = (failure_count > 0 and failure_count == iterations)
+
     return OptimizationResult(
         optimal_value=best_value,
         achieved_metric=best_metric,
         iterations=iterations,
         converged=converged,
+        all_failed=all_failed,
         warnings=warnings,
     )

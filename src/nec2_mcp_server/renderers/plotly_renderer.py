@@ -9,6 +9,7 @@ Requirements: 4.1, 4.2, 4.3, 4.4, 4.10, 5.5, 8.10
 
 from __future__ import annotations
 
+import html as html_module
 from typing import Optional
 
 import numpy as np
@@ -19,11 +20,15 @@ from .protocol import PlotResult2D, PlotResult3D
 from .watermark import WatermarkConfig
 
 
-class PlotlyRenderer:
+class _PlotlyRenderer:
     """Concrete renderer using Plotly for 3D surface plots.
 
     Implements the PlotRenderer protocol. Stateless — each method call
     produces output from input data alone.
+
+    NOTE: This class is internal. Use the renderer factory
+    (``renderers.get_renderer``) to obtain instances in production code.
+    Direct instantiation is permitted in test code for isolation testing.
     """
 
     def render_swr_plot(
@@ -180,13 +185,153 @@ class PlotlyRenderer:
         )
 
         # Generate self-contained HTML with embedded Plotly.js
+        # Note: Plotly 6.x changed include_plotlyjs=True to link to CDN.
+        # Use "inline" to force the full Plotly.js bundle to be embedded
+        # directly in the HTML (no external dependencies).
         html_content = pio.to_html(
             fig,
-            include_plotlyjs=True,
+            include_plotlyjs="inline",
             full_html=True,
         )
 
         # Apply watermark as fixed-position HTML overlay if configured
+        if watermark is not None:
+            html_content = self._apply_watermark_overlay(
+                html_content, watermark
+            )
+
+        return PlotResult3D(
+            html_content=html_content,
+            content_type="text/html",
+        )
+
+    def render_geometry(
+        self,
+        wires: list[dict],
+        feed_points: list[tuple[float, float, float]],
+        ground_type: Optional[str],
+        watermark: Optional[WatermarkConfig] = None,
+    ) -> PlotResult3D:
+        """Render a 3D visualization of the antenna wire geometry.
+
+        Shows wire elements as 3D line segments, feed point markers as colored
+        dots, and an optional semi-transparent ground plane at z=0.
+
+        Args:
+            wires: List of wire dicts with x1, y1, z1, x2, y2, z2 keys.
+            feed_points: List of (x, y, z) tuples for feed point positions.
+            ground_type: Ground type string or None. Ground plane shown for
+                "perfect" or "real".
+            watermark: Optional watermark configuration.
+
+        Returns:
+            PlotResult3D with self-contained HTML content.
+        """
+        traces = []
+
+        # --- Render wires as line segments ---
+        for i, wire in enumerate(wires):
+            traces.append(
+                go.Scatter3d(
+                    x=[wire["x1"], wire["x2"]],
+                    y=[wire["y1"], wire["y2"]],
+                    z=[wire["z1"], wire["z2"]],
+                    mode="lines",
+                    line=dict(color="#1f77b4", width=5),
+                    name=f"Wire {i}",
+                    showlegend=(i == 0),
+                    legendgroup="wires",
+                    hoverinfo="text",
+                    text=[
+                        f"Wire {i} start ({wire['x1']:.3f}, {wire['y1']:.3f}, {wire['z1']:.3f})",
+                        f"Wire {i} end ({wire['x2']:.3f}, {wire['y2']:.3f}, {wire['z2']:.3f})",
+                    ],
+                )
+            )
+
+        # --- Render feed points as markers ---
+        if feed_points:
+            fp_x = [p[0] for p in feed_points]
+            fp_y = [p[1] for p in feed_points]
+            fp_z = [p[2] for p in feed_points]
+            traces.append(
+                go.Scatter3d(
+                    x=fp_x,
+                    y=fp_y,
+                    z=fp_z,
+                    mode="markers",
+                    marker=dict(color="red", size=8, symbol="circle"),
+                    name="Feed point",
+                    showlegend=True,
+                    hoverinfo="text",
+                    text=[
+                        f"Feed ({x:.3f}, {y:.3f}, {z:.3f})"
+                        for x, y, z in feed_points
+                    ],
+                )
+            )
+
+        # --- Render ground plane if applicable ---
+        if ground_type in ("perfect", "real"):
+            # Compute ground plane extent from wire bounding box + 20% padding
+            all_x = [w["x1"] for w in wires] + [w["x2"] for w in wires]
+            all_y = [w["y1"] for w in wires] + [w["y2"] for w in wires]
+            x_min, x_max = min(all_x), max(all_x)
+            y_min, y_max = min(all_y), max(all_y)
+
+            # Add 20% padding (minimum 0.5m extent to avoid degenerate planes)
+            x_range = max(x_max - x_min, 0.5)
+            y_range = max(y_max - y_min, 0.5)
+            pad_x = x_range * 0.2
+            pad_y = y_range * 0.2
+            gx_min = x_min - pad_x
+            gx_max = x_max + pad_x
+            gy_min = y_min - pad_y
+            gy_max = y_max + pad_y
+
+            # Simple 2x2 mesh at z=0 (just 4 corners)
+            gx = [gx_min, gx_max]
+            gy = [gy_min, gy_max]
+            gz = [[0.0, 0.0], [0.0, 0.0]]
+
+            traces.append(
+                go.Surface(
+                    x=gx,
+                    y=gy,
+                    z=gz,
+                    colorscale=[[0, "rgb(139,115,85)"], [1, "rgb(139,115,85)"]],
+                    opacity=0.3,
+                    showscale=False,
+                    name="Ground",
+                    hoverinfo="skip",
+                )
+            )
+
+        # --- Build figure ---
+        fig = go.Figure(data=traces)
+        fig.update_layout(
+            title="Antenna Geometry",
+            scene=dict(
+                xaxis=dict(title="X (m)"),
+                yaxis=dict(title="Y (m)"),
+                zaxis=dict(title="Z (m)"),
+                aspectmode="data",
+                camera=dict(
+                    eye=dict(x=1.5, y=1.5, z=1.0),
+                ),
+            ),
+            margin=dict(l=0, r=0, t=40, b=0),
+            showlegend=True,
+        )
+
+        # Generate self-contained HTML with embedded Plotly.js
+        html_content = pio.to_html(
+            fig,
+            include_plotlyjs="inline",
+            full_html=True,
+        )
+
+        # Apply watermark if configured
         if watermark is not None:
             html_content = self._apply_watermark_overlay(
                 html_content, watermark
@@ -218,19 +363,20 @@ class PlotlyRenderer:
         # Build the watermark element content
         if watermark.text is not None:
             # Text watermark
+            escaped_text = html_module.escape(watermark.text)
             watermark_inner = (
                 f'<span style="'
                 f"font-family: Arial, sans-serif; "
                 f"font-size: 14px; "
                 f"color: gray; "
                 f"pointer-events: none; "
-                f'">{watermark.text}</span>'
+                f'">{escaped_text}</span>'
             )
         else:
             # Image watermark (base64-encoded)
             watermark_inner = (
                 f'<img src="data:image/png;base64,{watermark.image_base64}" '
-                f'style="max-width: 100px; max-height: 100px; '
+                f'style="max-width: 15vmin; max-height: 15vmin; '
                 f'pointer-events: none;" />'
             )
 
@@ -278,3 +424,8 @@ class PlotlyRenderer:
             ),
         }
         return position_map.get(position, "bottom: 10px; right: 10px;")
+
+
+# Public alias for backward compatibility and test code.
+# Production code should use the renderers.get_renderer() factory.
+PlotlyRenderer = _PlotlyRenderer

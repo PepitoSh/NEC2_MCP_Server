@@ -37,10 +37,18 @@ def swr_plot_data(draw):
 
 @st.composite
 def watermark_text_st(draw):
-    """Generate a watermark text string."""
+    """Generate a watermark text string.
+
+    Restricted to ASCII letters and digits to avoid:
+    - Missing glyphs in DejaVu Sans (CJK, supplementary plane characters)
+    - XML escaping of special characters (&, <, >, ", ') in SVG output
+    """
     return draw(
         st.text(
-            alphabet=st.characters(whitelist_categories=("L", "N", "P")),
+            alphabet=st.characters(
+                whitelist_categories=("L", "N"),
+                max_codepoint=127,
+            ),
             min_size=3,
             max_size=30,
         ).filter(lambda s: len(s.strip()) > 0)

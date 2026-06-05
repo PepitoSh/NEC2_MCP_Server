@@ -2,7 +2,7 @@
 
 ## Overview
 
-This plan implements the Phase 2 analysis and visualization layer for the NEC2 MCP server. It adds four new MCP tools (`get_beamwidth`, `plot_impedance`, `plot_radiation_pattern`, `optimize_antenna`), a `PlotRenderer` abstraction with concrete matplotlib and Plotly backends, a renderer factory, a watermark configuration system, a beamwidth calculator, and a single-parameter optimizer engine. All code is Python, using Pydantic for validation, matplotlib for 2D rendering, Plotly for 3D rendering, and Hypothesis for property-based testing.
+This plan implements the Phase 2 analysis and visualization layer for the NEC2 MCP server. It adds five new MCP tools (`get_beamwidth`, `plot_impedance`, `plot_radiation_pattern`, `plot_geometry`, `optimize_antenna`), a `PlotRenderer` abstraction with concrete matplotlib and Plotly backends, a renderer factory, a watermark configuration system, a beamwidth calculator, and a single-parameter optimizer engine. All code is Python, using Pydantic for validation, matplotlib for 2D rendering, Plotly for 3D rendering, and Hypothesis for property-based testing.
 
 ## Tasks
 
@@ -259,6 +259,50 @@ This plan implements the Phase 2 analysis and visualization layer for the NEC2 M
 - [x] 13. Final checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
+- [x] 14. Implement antenna geometry visualization
+  - [x] 14.1 Register `"geometry"` plot type in renderer factory
+    - Add `register_renderer("geometry", _PlotlyRenderer)` in `renderers/__init__.py`
+    - _Requirements: 9.10_
+
+  - [x] 14.2 Implement `render_geometry` method in PlotlyRenderer
+    - Render each wire as a Scatter3d trace (mode="lines") connecting (x1,y1,z1) to (x2,y2,z2)
+    - Render feed point markers as Scatter3d (mode="markers") at computed segment positions
+    - Render semi-transparent Surface at z=0 for "perfect" or "real" ground
+    - Include labeled X, Y, Z axes with tick marks in meters
+    - Generate self-contained HTML with embedded Plotly.js (no CDN)
+    - Apply watermark as fixed-position HTML overlay if configured
+    - _Requirements: 9.2, 9.3, 9.4, 9.5, 9.6, 9.9_
+
+  - [x] 14.3 Add `PlotGeometryInput` Pydantic model (no required params)
+    - Trivial model — tool requires no parameters, operates on current model state
+    - _Requirements: 9.11_
+
+  - [x] 14.4 Implement `plot_geometry` tool handler in `tools.py`
+    - Check precondition: model must exist
+    - Extract wire data, source locations, ground type from state
+    - Compute feed point 3D positions from wire geometry and segment indices
+    - Call renderer factory for "geometry" plot type
+    - Pass watermark config, return HTML response envelope
+    - _Requirements: 9.1, 9.6, 9.7, 9.8, 9.10_
+
+  - [x] 14.5 Register `plot_geometry` as an MCP tool in `server.py`
+    - Register with no required parameters
+    - _Requirements: 9.11_
+
+  - [x] 14.6 Write property test for geometry wire fidelity
+    - **Property 24: Geometry Visualization Wire Fidelity**
+    - **Validates: Requirements 9.2, 9.3, 9.5**
+
+  - [x] 14.7 Write integration test for geometry visualization
+    - Test with a multi-wire model (e.g., 3-element Yagi)
+    - Verify HTML output is self-contained (no CDN references)
+    - Verify feed point markers present
+    - Verify ground plane present/absent based on ground type
+    - _Requirements: 9.1, 9.2, 9.3, 9.5, 9.6_
+
+- [x] 15. Final checkpoint - Ensure all tests pass including geometry
+  - 658 tests passing (14 new geometry tests + 644 existing).
+
 ## Notes
 
 - Tasks marked with `*` are optional and can be skipped for faster MVP
@@ -283,7 +327,9 @@ This plan implements the Phase 2 analysis and visualization layer for the NEC2 M
     { "id": 5, "tasks": ["6.3", "9.2", "11.1", "11.2", "11.3", "11.4", "11.5", "11.6", "11.7"] },
     { "id": 6, "tasks": ["9.3", "12.1"] },
     { "id": 7, "tasks": ["12.2", "12.3"] },
-    { "id": 8, "tasks": ["12.4"] }
+    { "id": 8, "tasks": ["12.4"] },
+    { "id": 9, "tasks": ["14.1", "14.2", "14.3"] },
+    { "id": 10, "tasks": ["14.4", "14.5", "14.6", "14.7"] }
   ]
 }
 ```

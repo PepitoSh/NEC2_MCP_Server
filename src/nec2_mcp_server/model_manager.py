@@ -1025,6 +1025,9 @@ def _get_max_gain_from_state(state: ServerState, frequency_mhz: float) -> float:
     For gain optimization, we need to run get_radiation_pattern to have pattern
     data. During optimizer iterations, we run a minimal radiation pattern
     computation to get the max gain.
+
+    Uses get_gain_tot() to retrieve the full n_theta × n_phi gain array,
+    ensuring all phi values are considered (not just phi=0 as get_gain() does).
     """
     # Run a radiation pattern computation on the current context
     context = state.context
@@ -1050,13 +1053,15 @@ def _get_max_gain_from_state(state: ServerState, frequency_mhz: float) -> float:
     state.rp_call_count += 1
 
     rp = context.get_radiation_pattern(rp_idx)
-    gains = rp.get_gain()
+    # Use get_gain_tot() for the full n_theta × n_phi flat array.
+    # get_gain() only returns n_theta values at phi=0, which misses
+    # maxima at non-zero phi angles.
+    gains_tot = rp.get_gain_tot()
 
     max_gain = -999.0
-    for row in gains:
-        for val in row:
-            if val > max_gain:
-                max_gain = val
+    for val in gains_tot:
+        if val > max_gain:
+            max_gain = float(val)
 
     return max_gain
 
@@ -1222,24 +1227,25 @@ def optimize_antenna(validated_input: OptimizeAntennaInput, state: ServerState) 
         penalty_value=penalty_value,
     )
 
-    # Check if all simulations failed (achieved metric equals penalty value)
-    all_failed = (result.achieved_metric == penalty_value and len(result.warnings) > 0)
-    if all_failed and result.iterations == len(result.warnings):
+    # Check if all simulations failed (structured check via optimizer tracking)
+    if result.all_failed:
         return error_response(
             "Optimization could not be performed: all simulation evaluations "
             "failed within the specified bounds. No valid results were obtained."
         )
 
-    # Restore model to optimal state
+    # Restore model to optimal state (required for success per Requirement 6.13)
     try:
         optimal_input = _modify_wire_property(
             original_model_input, wire_index, prop, result.optimal_value
         )
         _rebuild_context_and_simulate(optimal_input, frequency_mhz, state)
-    except Exception:
-        # If final rebuild fails, still return the result but note it
-        result.warnings.append(
-            "Failed to restore model to optimal state after optimization."
+    except Exception as e:
+        # If final rebuild fails, the model cannot be left in optimal state.
+        # This violates Requirement 6.13, so we must report failure.
+        return error_response(
+            f"Optimization found optimal value {result.optimal_value:.6f}m "
+            f"but failed to restore model to that state: {e}"
         )
 
     # Compute the achieved metric (un-negate for gain)

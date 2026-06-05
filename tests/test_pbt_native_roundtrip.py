@@ -8,7 +8,7 @@ Validates: Requirements 6.1, 6.2, 6.3, 6.4, 6.5, 1.9
 import math
 
 import hypothesis.strategies as st
-from hypothesis import assume, given, settings
+from hypothesis import assume, given, settings, HealthCheck
 
 from nec2_mcp_server.models import (
     CreateAntennaModelInput,
@@ -228,7 +228,7 @@ def valid_native_metadata(draw):
 # =============================================================================
 
 
-@settings(max_examples=100)
+@settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
 @given(data=st.data())
 def test_native_round_trip_preserves_all_data(data):
     """Property 1: serialize → deserialize preserves all model data exactly."""

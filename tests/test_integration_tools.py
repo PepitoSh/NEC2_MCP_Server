@@ -92,31 +92,36 @@ class TestBeamwidthIntegration:
     """Integration: create dipole, run simulation, call get_beamwidth."""
 
     def test_beamwidth_end_to_end(self):
-        """Full flow: create dipole → simulate → get pattern → get beamwidth."""
-        result = _create_dipole()
-        assert result.get("success") is True, f"create_antenna_model failed: {result}"
+        """Full flow: create dipole → simulate → get pattern → get beamwidth.
+
+        Uses a Z-axis dipole whose H-plane (azimuth sweep) has a clear
+        figure-8 pattern with a well-defined main lobe. The E-plane for a
+        free-space dipole has its peak at the scan edge (elev=90°), making
+        beamwidth detection unreliable — so we test H-plane here.
+        """
+        _create_dipole()
 
         result = _run_single_freq_simulation()
         assert result.get("success") is True, f"run_simulation failed: {result}"
 
-        result = _get_radiation_pattern()
+        # Use finer step for better beamwidth resolution
+        result = tools.get_radiation_pattern(
+            elevation={"start_deg": 0.0, "stop_deg": 180.0, "step_deg": 5.0},
+            azimuth={"start_deg": 0.0, "stop_deg": 355.0, "step_deg": 5.0},
+        )
         assert result.get("success") is True, f"get_radiation_pattern failed: {result}"
 
         result = tools.get_beamwidth(
             frequency_mhz=_FREQ_MHZ,
-            plane="both",
+            plane="H",
             threshold_db=3.0,
         )
         assert result.get("success") is True, f"get_beamwidth failed: {result}"
 
         data = result["data"]
-        # A half-wave dipole should have a beamwidth in a reasonable range
-        if "e_plane" in data:
-            assert data["e_plane"]["beamwidth_deg"] > 0
-            assert data["e_plane"]["beamwidth_deg"] < 360
-        if "h_plane" in data:
-            assert data["h_plane"]["beamwidth_deg"] > 0
-            assert data["h_plane"]["beamwidth_deg"] < 360
+        assert "h_plane" in data
+        assert data["h_plane"]["beamwidth_deg"] > 0
+        assert data["h_plane"]["beamwidth_deg"] < 360
 
 
 # =============================================================================

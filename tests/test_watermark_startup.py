@@ -103,7 +103,7 @@ class TestLoadWatermarkConfigImage:
 
     def test_image_with_custom_opacity(self):
         env = {
-            "NEC2_WATERMARK_IMAGE_BASE64": "abc123",
+            "NEC2_WATERMARK_IMAGE_BASE64": "iVBORw0KGgo=",
             "NEC2_WATERMARK_OPACITY": "0.1",
         }
         with patch.dict(os.environ, env, clear=True):

@@ -199,3 +199,27 @@ class PlotRenderer(Protocol):
             PlotResult3D with self-contained HTML content.
         """
         ...
+
+    def render_geometry(
+        self,
+        wires: list[dict],
+        feed_points: list[tuple[float, float, float]],
+        ground_type: Optional[str],
+        watermark: Optional[WatermarkConfig] = None,
+    ) -> PlotResult3D:
+        """Render a 3D visualization of the antenna wire geometry.
+
+        Shows wire elements as line segments, feed point markers, and an
+        optional ground plane at z=0.
+
+        Args:
+            wires: List of wire dicts with x1, y1, z1, x2, y2, z2 keys.
+            feed_points: List of (x, y, z) tuples for feed point marker positions.
+            ground_type: Ground type string ("free_space", "perfect", "real")
+                or None. Ground plane shown for "perfect" or "real".
+            watermark: Optional watermark configuration.
+
+        Returns:
+            PlotResult3D with self-contained HTML content.
+        """
+        ...

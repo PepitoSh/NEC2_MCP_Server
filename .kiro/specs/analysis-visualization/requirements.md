@@ -2,12 +2,13 @@
 
 ## Introduction
 
-This feature adds analysis and visualization capabilities to the NEC2 MCP server (Phase 2 of the roadmap). It introduces four new tools:
+This feature adds analysis and visualization capabilities to the NEC2 MCP server (Phase 2 of the roadmap). It introduces five new tools:
 
 - **`get_beamwidth`** — Computes -3dB (or configurable threshold) beamwidth in E-plane, H-plane, or both from existing radiation pattern data.
 - **`plot_impedance`** — Generates SWR vs frequency, Smith chart, or impedance vs frequency plots as SVG (default) or PNG images.
 - **`plot_radiation_pattern`** — Generates 2D polar/rectangular radiation pattern plots (SVG/PNG) and 3D interactive surface visualizations (self-contained HTML via Plotly).
-- **`optimize_antenna`** — Iteratively adjusts a single antenna parameter to minimize/maximize a target metric using golden section search or Brent's method.
+- **`plot_geometry`** — Generates an interactive 3D visualization of the antenna wire structure, feed points, and ground plane (self-contained HTML via Plotly).
+- **`optimize_antenna`** — Iteratively adjusts a single antenna parameter to minimize/maximize a target metric using golden section search.
 
 All plotting is mediated through a `PlotRenderer` protocol (Python ABC). The tool layer never imports matplotlib or Plotly directly — it talks exclusively to the renderer interface. This allows swapping rendering backends without modifying tool logic.
 
@@ -28,8 +29,9 @@ All plotting is mediated through a `PlotRenderer` protocol (Python ABC). The too
 - **Polar_Plot**: A circular plot where the radial axis represents gain (dBi) and the angular axis represents azimuth or elevation angle.
 - **Rectangular_Plot**: A Cartesian plot where the X-axis is angle (degrees) and Y-axis is gain (dBi).
 - **ThreeD_Surface_Plot**: A 3D radiation pattern visualization rendered as a surface whose radius from the origin is proportional to gain, colored by gain magnitude — similar to the "balloon" display in EZNEC.
+- **Geometry_Plot**: A 3D visualization of the antenna wire structure showing wire elements as line segments, feed point markers at excitation sources, and an optional ground plane indicator.
 - **Golden_Section_Search**: A derivative-free optimization algorithm that narrows a unimodal search interval by evaluating the objective function at two interior points chosen by the golden ratio.
-- **Brent_Method**: A root-finding/minimization algorithm combining inverse quadratic interpolation with golden section search for robust convergence.
+- **Brent_Method**: A root-finding/minimization algorithm combining inverse quadratic interpolation with golden section search for robust convergence. (Not implemented in v0.3.0 — deferred to future release if needed.)
 - **Base64_Encoding**: A binary-to-text encoding scheme used to embed image data (SVG or PNG) in JSON responses.
 - **Watermark**: An optional subtle visual overlay (text or image) applied to all generated plot outputs at low opacity, configured at the server level for branding or provenance indication.
 
@@ -146,7 +148,7 @@ All plotting is mediated through a `PlotRenderer` protocol (Python ABC). The too
 3. THE Server SHALL accept a `target` specification identifying the optimization goal. THE target specification SHALL include: `metric` (one of `"min_swr"`, `"max_gain"`, `"target_impedance"`), `frequency_mhz` (a positive float specifying the frequency at which to evaluate the metric), an optional `threshold` (goal satisfaction threshold with metric-specific validation: for `"min_swr"` must be > 1.0, for `"max_gain"` may be any finite float including negative dBi values, for `"target_impedance"` must be ≥ 0.0), and for `"target_impedance"`: `target_real` and `target_imag` (the desired resistance and reactance in ohms). For `"target_impedance"`, the metric value SHALL be computed as the Euclidean distance: sqrt((R_actual - target_real)² + (X_actual - target_imag)²), and the optimizer SHALL minimize this distance.
 4. THE Server SHALL accept a `tolerance` parameter (positive float, default 0.001 meters) specifying the convergence criterion: optimization stops when the search interval for the parameter value is smaller than tolerance.
 5. THE Server SHALL accept a `max_iterations` parameter (positive integer between 1 and 500, default 50) limiting the number of simulation evaluations.
-6. THE Server SHALL use Golden_Section_Search or Brent_Method for optimization, requiring no external optimization library dependencies (no scipy). NOTE: These algorithms assume a unimodal objective within the search interval. For real antenna metrics (which may be multi-modal), the optimizer finds a local optimum within the bounds; the result depends on the initial bracket. The consuming AI agent should use domain knowledge to set appropriate bounds that bracket the expected optimum.
+6. THE Server SHALL use Golden_Section_Search for optimization, requiring no external optimization library dependencies (no scipy). NOTE: This algorithm assumes a unimodal objective within the search interval. For real antenna metrics (which may be multi-modal), the optimizer finds a local optimum within the bounds; the result depends on the initial bracket. The consuming AI agent should use domain knowledge to set appropriate bounds that bracket the expected optimum.
 7. WHEN the optimizer converges (search interval narrower than tolerance before reaching max_iterations), THE Server SHALL return a response containing: `optimal_value` (the best parameter value found in meters), `achieved_metric` (the metric value at the optimum), `iterations` (the number of simulations performed), `converged` set to `true` (indicates algorithm bracket convergence, NOT goal satisfaction), and `goal_satisfied` (boolean, true only if a `threshold` was specified and the achieved_metric meets it: for `"min_swr"` achieved ≤ threshold, for `"max_gain"` achieved ≥ threshold, for `"target_impedance"` achieved ≤ threshold). WHEN no threshold is provided, `goal_satisfied` SHALL be `null`.
 8. WHEN the optimizer reaches `max_iterations` without the search interval narrowing below tolerance, THE Server SHALL return the best result found so far with `converged` set to `false`.
 9. IF no Antenna_Model exists when `optimize_antenna` is called, THEN THE Server SHALL return an error response indicating that an antenna model must be created first.
@@ -162,7 +164,7 @@ All plotting is mediated through a `PlotRenderer` protocol (Python ABC). The too
 
 #### Acceptance Criteria
 
-1. THE Server SHALL register `get_beamwidth` as an MCP tool accepting: `frequency_mhz` (required, positive float), `plane` (optional, enum `"E"` / `"H"` / `"both"`, default `"both"`), and `threshold_db` (optional, positive float, default 3.0).
+1. THE Server SHALL register `get_beamwidth` as an MCP tool accepting: `frequency_mhz` (optional, positive float — auto-selects when only one frequency has pattern data available), `plane` (optional, enum `"E"` / `"H"` / `"both"`, default `"both"`), and `threshold_db` (optional, positive float, default 3.0). WHEN `frequency_mhz` is omitted and multiple frequencies have pattern data, THE Server SHALL return an error indicating that `frequency_mhz` is required.
 2. THE Server SHALL register `plot_impedance` as an MCP tool accepting: `plot_type` (required, enum `"swr_vs_freq"` / `"smith_chart"` / `"z_vs_freq"`), `format` (optional, enum `"svg"` / `"png"`, default `"svg"`), and `reference_impedance` (optional, positive float, default 50.0).
 3. THE Server SHALL register `plot_radiation_pattern` as an MCP tool accepting: `plot_type` (required, enum `"polar"` / `"rectangular"` / `"3d_surface"`), `frequency_mhz` (optional, positive float), `plane` (optional, enum `"E"` / `"H"` / `"both"`, default `"both"`, used only for 2D plot types), and `format` (optional, enum `"svg"` / `"png"`, default `"svg"`, used only for 2D plot types).
 4. THE Server SHALL register `optimize_antenna` as an MCP tool accepting: `parameter` (required, object with `wire_index`, `property`, `bounds`), `target` (required, object with `metric`, `frequency_mhz`, optional `threshold`, and optional `target_real`/`target_imag`), `tolerance` (optional, positive float, default 0.001), and `max_iterations` (optional, positive integer between 1 and 500, default 50).
@@ -183,7 +185,7 @@ All plotting is mediated through a `PlotRenderer` protocol (Python ABC). The too
 #### Acceptance Criteria
 
 1. THE Server SHALL support an optional watermark configuration that applies to all generated plot images (both 2D SVG/PNG and 3D HTML).
-2. THE watermark configuration SHALL accept either a `text` string (e.g., a product name or URL) or an `image_base64` string (a base64-encoded PNG/SVG logo), but not both simultaneously.
+2. THE watermark configuration SHALL accept either a `text` string (e.g., a product name or URL) or an `image_base64` string (a base64-encoded PNG image), but not both simultaneously. Only PNG format is supported for image watermarks; the configuration SHALL be validated at construction time to ensure the base64 content is decodable and begins with a valid PNG signature.
 3. THE watermark SHALL be rendered at low opacity (default 0.15, configurable between 0.05 and 0.5) to remain subtle and non-distracting.
 4. THE watermark SHALL be positioned in a configurable location: one of `"bottom_right"` (default), `"bottom_left"`, `"top_right"`, `"top_left"`, or `"center"`.
 5. FOR text watermarks, THE Server SHALL render the text in a small font size (default 10px for 2D plots, scaled proportionally for 3D) using a neutral color (gray).
@@ -192,3 +194,21 @@ All plotting is mediated through a `PlotRenderer` protocol (Python ABC). The too
 8. WHEN no watermark configuration is provided, THE Server SHALL generate plots without any watermark (watermarking is opt-in).
 9. THE PlotRenderer interface SHALL include the watermark configuration as an optional parameter to all rendering methods, allowing each renderer implementation to apply it appropriately for its output format. ALL concrete renderer implementations SHALL support the watermark parameter; IF a renderer cannot apply the watermark for technical reasons, it SHALL return an error rather than silently ignoring the configuration.
 10. FOR 3D HTML plots, THE watermark SHALL be rendered as a fixed-position overlay element within the HTML document, not as part of the 3D scene.
+
+### Requirement 9: Antenna Geometry Visualization
+
+**User Story:** As an antenna designer, I want to see a 3D visualization of the wire geometry (elements, feed points, ground plane), so that I can verify the physical layout of my design before and after simulation.
+
+#### Acceptance Criteria
+
+1. WHEN `plot_geometry` is called and an Antenna_Model exists, THE Server SHALL generate a 3D visualization of the antenna wire structure.
+2. THE visualization SHALL render each wire as a 3D line segment between its start and end coordinates (x1,y1,z1 to x2,y2,z2), using the actual coordinates stored in the model.
+3. THE visualization SHALL visually distinguish excitation source locations by rendering a distinct marker (e.g., colored dot or symbol) at the feed point segment position on each driven wire.
+4. THE visualization SHALL include labeled X, Y, Z axes with tick marks in meters, providing spatial reference for the antenna dimensions.
+5. WHEN the model includes a ground plane (type "perfect" or "real"), THE visualization SHALL render a semi-transparent horizontal plane at z=0 to indicate the ground surface.
+6. THE Server SHALL return the geometry plot as a self-contained HTML string (with embedded Plotly.js) that can be rendered in any modern web browser without external CDN dependencies, consistent with the 3D radiation pattern output format.
+7. WHEN the geometry plot is generated successfully, THE Server SHALL return a response containing the HTML content under a `content` key, with a `content_type` field set to `"text/html"`.
+8. IF no Antenna_Model exists when `plot_geometry` is called, THEN THE Server SHALL return an error response indicating that an antenna model must be created first.
+9. THE Server SHALL apply the server-level watermark configuration (if enabled) to the geometry plot as a fixed-position HTML overlay, consistent with 3D radiation pattern watermark behavior.
+10. THE Server SHALL generate the geometry plot by calling the PlotRenderer interface through the renderer factory, never importing plotly directly in the tool layer.
+11. THE Server SHALL register `plot_geometry` as an MCP tool accepting no required parameters. It operates on the current model state and requires no simulation results.

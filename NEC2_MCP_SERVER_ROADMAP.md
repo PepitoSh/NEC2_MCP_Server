@@ -2,24 +2,44 @@
 
 This document outlines features and enhancements for the NEC2 MCP Server, ordered by implementation sequence.
 
-## Current State (v0.2.0)
+## Current State (v0.3.0)
 
-The server provides six core tools:
+The server provides eleven tools across two completed development phases:
+
+**Core simulation (Phase 0, v0.1.0):**
 - `create_antenna_model` — Wire geometry, sources, loads, ground
 - `run_simulation` — Frequency-domain solver execution
 - `get_radiation_pattern` — Far-field gain extraction
 - `get_impedance` — Impedance, SWR, bandwidth analysis
+
+**Session persistence (Phase 1, v0.2.0):**
 - `save_model` — Serialize to native JSON or NEC2 card deck format
 - `load_model` — Load from native JSON or NEC2 card deck format
 
-315 tests passing, 24 correctness properties verified.
+**Analysis & visualization (Phase 2, v0.3.0):**
+- `get_beamwidth` — Beamwidth computation in E/H planes
+- `plot_impedance` — SWR, Smith chart, Z vs frequency plots (SVG/PNG)
+- `plot_radiation_pattern` — Polar, rectangular, 3D surface plots (SVG/PNG/HTML)
+- `plot_geometry` — Interactive 3D wire structure visualization (HTML)
+- `optimize_antenna` — Golden section search single-parameter optimizer
+
+658 tests passing (property-based + unit + integration).
 
 ---
 
-## Phase 1: Session Persistence ✅ COMPLETE
+## Phase 0: Core Simulation ✅ COMPLETE (v0.1.0)
+
+### Tools
+- `create_antenna_model` — Wire geometry, sources, loads, ground
+- `run_simulation` — Frequency-domain solver execution
+- `get_radiation_pattern` — Far-field gain extraction
+- `get_impedance` — Impedance, SWR, bandwidth analysis
+
+---
+
+## Phase 1: Session Persistence ✅ COMPLETE (v0.2.0)
 
 ### 1.1 Save/Load Antenna Designs
-**Status:** Implemented in v0.2.0
 
 Save and restore antenna models in two formats:
 - **Native JSON** — structured, versioned format for database storage and RAG processing (includes simulation results, metadata)
@@ -36,67 +56,78 @@ Save and restore antenna models in two formats:
 
 ---
 
-## Phase 2: Analysis & Visualization (P1)
+## Phase 2: Analysis & Visualization ✅ COMPLETE (v0.3.0)
 
-### 2.1 Beamwidth Calculation
-**Effort:** Low
+### 2.1 Beamwidth Calculation ✅
 
-Compute -3dB beamwidth in principal planes from existing pattern data.
+Compute -3dB (or configurable threshold) beamwidth in principal planes from existing pattern data.
 
-**New tool:** `get_beamwidth`
-- Inputs: frequency, plane (E/H/both), threshold_db (default 3, positive gain-drop value)
-- Returns: beamwidth_deg, beam_center_deg, directivity_dbi
+**Tool:** `get_beamwidth`
+- Inputs: frequency, plane (E/H/both), threshold_db (default 3)
+- Returns: beamwidth_deg, beam_center_deg, peak_gain_dbi
 - Computes: E-plane (elevation cut at max-gain azimuth), H-plane (azimuth cut at max-gain elevation)
 
-### 2.2 SWR/Impedance Plotting
-**Effort:** Low
+### 2.2 SWR/Impedance Plotting ✅
 
 Generate SWR vs frequency, Smith chart, and impedance vs frequency plots.
 
-**New tool:** `plot_impedance`
+**Tool:** `plot_impedance`
 - Inputs: reference impedance, plot type (swr_vs_freq / smith_chart / z_vs_freq), format (svg/png)
-- Returns: Base64-encoded SVG image (default) or PNG
+- Returns: Base64-encoded SVG (default) or PNG
 - Default dimensions: 800×600 px
-- Markers for: min SWR, 2:1 bandwidth edges, band limits
-- Axis scales: linear Y (SWR from 1.0, or ohms), linear X (frequency MHz)
 - Architecture: Rendered via PlotRenderer protocol (MatplotlibRenderer)
-- Optional server-level watermark support
+- Server-level watermark support via environment variables
 
-### 2.3 Radiation Pattern Plotting
-**Effort:** Medium
+### 2.3 Radiation Pattern Plotting ✅
 
 Generate polar, rectangular, and interactive 3D radiation pattern plots.
 
-**New tool:** `plot_radiation_pattern`
-- Inputs: frequency, plane (E/H/both), plot type (polar/rectangular/3d_surface), image format (SVG default/PNG for 2D, HTML for 3D)
+**Tool:** `plot_radiation_pattern`
+- Inputs: frequency, plane (E/H/both), plot type (polar/rectangular/3d_surface), format (svg/png for 2D, HTML for 3D)
 - Returns: Base64-encoded SVG/PNG for 2D, self-contained HTML with embedded Plotly.js for 3D
-- Supports: azimuth cuts, elevation cuts, EZNEC-style "balloon" 3D surface
-- 3D: surface radius proportional to linear power gain (10^(dBi/10)), normalized to peak (max=1.0, min=0.01 for nulls), colored by gain magnitude
+- 3D: surface radius proportional to linear power gain, normalized to peak (max=1.0, min=0.01 for nulls), colored by gain magnitude
 - Architecture: All rendering via PlotRenderer protocol (matplotlib for 2D, Plotly for 3D)
-- Plotly is behind a well-defined interface so it can be swapped for alternatives
 
-### 2.4 Single-Parameter Optimizer
-**Effort:** Medium
+### 2.4 Antenna Geometry Visualization ✅
+
+Interactive 3D view of the antenna wire structure, feed points, and ground plane.
+
+**Tool:** `plot_geometry`
+- Inputs: none required (operates on current model state)
+- Returns: Self-contained HTML with embedded Plotly.js
+- Renders: wire elements as 3D line segments, feed point markers, ground plane (if applicable)
+- No simulation needed — works immediately after `create_antenna_model`
+- Architecture: PlotlyRenderer via PlotRenderer protocol
+
+### 2.5 Single-Parameter Optimizer ✅
 
 Iteratively adjust one antenna dimension to meet a target.
 
-**New tool:** `optimize_antenna`
-- Inputs: parameter to vary (wire length, height, spacing), target metric (min SWR, max gain, target impedance), frequency, bounds, tolerance
-- Algorithm: Golden section search or Brent's method (no external deps, no scipy)
-- Returns: optimal parameter value, achieved metric, iteration count, convergence status, goal_satisfied (optional, compared against threshold)
-- Accepts optional target threshold for goal satisfaction checking (SWR ≤ X, gain ≥ Y dBi, distance ≤ Z)
+**Tool:** `optimize_antenna`
+- Inputs: parameter to vary (wire length, height, coordinates), target metric (min SWR, max gain, target impedance), frequency, bounds, tolerance
+- Algorithm: Golden section search (no external deps, no scipy)
+- Returns: optimal parameter value, achieved metric, iteration count, convergence status, goal_satisfied
+- Accepts optional target threshold for goal satisfaction checking
 - Leaves model in optimal state after completion
 - Penalty values for failed simulations (search continues past solver errors)
-- Example: "Find dipole length for SWR < 1.5 at 14.175 MHz"
 
-### ~~2.5 Predefined Antenna Templates~~ → Moved to AntennaLab.app
-**Status:** Out of scope for MCP server
+### 2.6 PlotRenderer Abstraction ✅
 
-Templates are a design library concern belonging to the consuming application. The AI agent computes wire coordinates from design formulas stored in the app's knowledgebase and calls `create_antenna_model`. See `ANTENNA_TEMPLATES_SPEC.md` for the specification transferred to AntennaLab.app.
+- Protocol-based renderer interface (swappable backends)
+- Factory pattern with lazy imports (matplotlib/plotly loaded on demand)
+- Stateless renderer instances (shared safely)
+
+### 2.7 Watermark Support ✅
+
+- Optional server-level configuration via environment variables
+- Text or image watermarks (mutually exclusive)
+- Configurable opacity, position, font size
+- Applied consistently to all 2D and 3D plot outputs
+
 
 ---
 
-## Phase 3: Feedline & Metrics (P2)
+## Phase 3: Feedline & Metrics (Next)
 
 ### 3.1 Matching Network Design
 **Effort:** Medium
@@ -117,7 +148,6 @@ Return segment current magnitudes and phases along each wire.
 - Inputs: frequency
 - Returns: array of {wire_index, segment_index, current_magnitude, current_phase_deg, position_along_wire}
 - PyNEC API: `get_structure_currents()`
-- Use cases: Verify feed point, check for current imbalance, educational
 
 ### 3.3 Antenna Metrics Summary
 **Effort:** Low
@@ -126,7 +156,6 @@ Single-call summary of key antenna performance metrics.
 
 **New tool:** `get_antenna_summary`
 - Returns: max gain, F/B ratio, beamwidth (E/H), impedance at center freq, SWR bandwidth, efficiency estimate
-- Useful for quick comparisons without multiple tool calls
 
 ### 3.4 Efficiency and Loss Analysis
 **Effort:** Low
@@ -136,7 +165,6 @@ Compute radiation efficiency accounting for ground losses and load losses.
 **New tool:** `get_efficiency`
 - Inputs: frequency
 - Returns: radiation_efficiency_pct, ground_loss_db, load_loss_db, total_input_power, radiated_power
-- Derived from: input power vs radiated power in pattern integration
 
 ### 3.5 Transmission Line Modeling
 **Effort:** Medium
@@ -144,14 +172,13 @@ Compute radiation efficiency accounting for ground losses and load losses.
 Model feedline effects on impedance (coax, ladder line, open wire).
 
 **New tool:** `add_transmission_line`
-- Inputs: characteristic impedance (50Ω coax, 75Ω coax, 300Ω ladder, 450Ω open wire, or custom), length_m, velocity_factor, loss_db_per_100m, frequency
+- Inputs: characteristic impedance, length_m, velocity_factor, loss_db_per_100m, frequency
 - Returns: impedance at transmitter end, total system SWR, mismatch loss
-- Supports: coax (50/75Ω), ladder line (300/450Ω), open wire, custom Z0
 - Note: Post-simulation analytical transform — does not re-run NEC2
 
 ---
 
-## Phase 4: Optimization & Comparison (P3)
+## Phase 4: Optimization & Comparison
 
 ### 4.1 Multi-Parameter Optimizer
 **Effort:** High
@@ -159,10 +186,8 @@ Model feedline effects on impedance (coax, ladder line, open wire).
 Optimize multiple dimensions simultaneously (e.g., Yagi element lengths and spacings).
 
 **New tool:** `optimize_multi`
-- Inputs: parameters list with bounds, objective function (weighted combination of gain, SWR, F/B), constraints
 - Algorithm: Nelder-Mead simplex or differential evolution (scipy)
 - Returns: optimal parameters, Pareto front for multi-objective
-- Example: "Optimize 3-element Yagi for max gain with SWR < 2:1"
 
 ### 4.2 Frequency Agility / Bandwidth Optimizer
 **Effort:** Medium
@@ -170,9 +195,8 @@ Optimize multiple dimensions simultaneously (e.g., Yagi element lengths and spac
 Find antenna dimensions that maximize usable bandwidth.
 
 **New tool:** `optimize_bandwidth`
-- Inputs: target band (start/stop MHz), max acceptable SWR, parameter to vary
+- Inputs: target band, max acceptable SWR, parameter to vary
 - Returns: optimal dimensions, achieved bandwidth, SWR curve
-- Example: "Maximize 2:1 SWR bandwidth across the entire 20m band"
 
 ### 4.3 Stacking / Array Analysis
 **Effort:** Medium
@@ -180,8 +204,6 @@ Find antenna dimensions that maximize usable bandwidth.
 Model stacked arrays with phasing.
 
 **New tool:** `create_array`
-- Inputs: base element, stacking distance, number of elements, phasing
-- Returns: combined pattern, gain improvement, impedance at feed
 - Supports: H-stack, V-stack, cross-polarized
 
 ### 4.4 Antenna Comparison
@@ -190,23 +212,11 @@ Model stacked arrays with phasing.
 Store multiple named antenna configurations and compare them.
 
 **New tool:** `compare_antennas`
-- Inputs: list of named model configs, frequency or sweep, metrics to compare
 - Returns: comparison table (gain, SWR, bandwidth, beamwidth, F/B for each)
-- Supports: side-by-side polar plots
-
-### 4.5 NEC File Import/Export ✅ COMPLETE
-**Status:** Implemented in v0.2.0 (as part of `save_model` / `load_model` with `format="nec"`)
-
-Import standard .nec card deck files and export models as .nec files.
-
-- Supports: standard NEC2 card format (CM, CE, GW, GE, GN, EX, FR, RP, LD, EN)
-- Fortran-style fixed-column format output (EZNEC Pro2+ v7.0 compatible)
-- Tolerant parser: handles comma/space/tab delimiters, mixed case, blank lines
-- Use cases: Interop with EZNEC, 4nec2, xnec2c, cocoaNEC
 
 ---
 
-## Phase 5: Advanced Analysis (P4)
+## Phase 5: Advanced Analysis
 
 ### 5.1 Near-Field Calculation
 **Effort:** Medium
@@ -214,10 +224,7 @@ Import standard .nec card deck files and export models as .nec files.
 Compute E and H field strength at specified observation points.
 
 **New tool:** `get_near_field`
-- Inputs: observation points (list of x,y,z), frequency, field type (E/H/both)
-- Returns: field magnitude and phase at each point
 - PyNEC API: `ne_card()` / `nh_card()`
-- Use cases: EMC analysis, safety compliance, coupling studies
 
 ### 5.2 Mutual Coupling Analysis
 **Effort:** Medium
@@ -225,9 +232,6 @@ Compute E and H field strength at specified observation points.
 Analyze coupling between antenna elements or between separate antennas.
 
 **New tool:** `get_mutual_coupling`
-- Inputs: source wire index, observation wire index, frequency
-- Returns: mutual impedance (Z12), coupling coefficient, isolation_db
-- Use cases: Array design, co-site interference, stacking studies
 
 ### 5.3 Batch Simulation
 **Effort:** Medium
@@ -235,41 +239,27 @@ Analyze coupling between antenna elements or between separate antennas.
 Run multiple simulations in one call (parameter sweeps).
 
 **New tool:** `batch_simulate`
-- Inputs: base model, parameter to sweep (height, length, element spacing), range, metric to collect
-- Returns: table of parameter vs metric values
-- Use cases: Height study, length trimming chart, spacing optimization
 
 ### 5.4 Report Generation
 **Effort:** Medium
 
-Generate a complete antenna analysis report.
+Generate a complete antenna analysis report in Markdown with embedded plots.
 
 **New tool:** `generate_report`
-- Returns: Markdown document with all plots, tables, and analysis
-- Includes: model description, SWR curve, radiation patterns (E/H plane), impedance data, beamwidth, efficiency
-- Format: Markdown with embedded base64 images
 
 ---
 
-## Phase 6: Environment & Experimental (P5)
+## Phase 6: Environment & Experimental
 
 ### 6.1 Terrain Modeling
 **Effort:** High
 
 Model antenna performance over irregular terrain.
 
-- Multiple ground planes at different heights
-- Sloped ground approximation
-- Cliff-edge diffraction effects
-
 ### 6.2 Real-Time Tuning Mode
 **Effort:** High
 
 Interactive mode where small parameter changes produce instant feedback.
-
-- Cache the NEC context and only re-solve changed parameters
-- Useful for: "What happens if I raise the dipole 0.5m?"
-- Requires: incremental solver or fast re-solve strategy
 
 ---
 
@@ -277,15 +267,15 @@ Interactive mode where small parameter changes produce instant feedback.
 
 | Feature | Impact | Effort | Priority |
 |---------|--------|--------|----------|
-| ~~**Session persistence (save/load designs)**~~ | ~~**High**~~ | ~~**Low**~~ | ~~**P0 ✅**~~ |
-| Beamwidth calculation | High | Low | **P1** ⭐ NEXT UP |
-| SWR/impedance plotting (SVG default) | High | Low | **P1** |
-| Radiation pattern plotting (2D + 3D) | High | Medium | **P1** |
-| Single-parameter optimizer | High | Medium | **P1** |
-| PlotRenderer abstraction | High | Low | **P1** |
-| Plot watermarking | Low | Low | **P1** |
-| ~~Antenna templates~~ | ~~High~~ | ~~Medium~~ | ~~**Moved to AntennaLab.app**~~ |
-| Matching network design (+ baluns/ununs) | High | Medium | **P2** |
+| ~~Session persistence (save/load)~~ | ~~High~~ | ~~Low~~ | ~~P0 ✅~~ |
+| ~~Beamwidth calculation~~ | ~~High~~ | ~~Low~~ | ~~P1 ✅~~ |
+| ~~SWR/impedance plotting~~ | ~~High~~ | ~~Low~~ | ~~P1 ✅~~ |
+| ~~Radiation pattern plotting (2D + 3D)~~ | ~~High~~ | ~~Medium~~ | ~~P1 ✅~~ |
+| ~~Single-parameter optimizer~~ | ~~High~~ | ~~Medium~~ | ~~P1 ✅~~ |
+| ~~PlotRenderer abstraction~~ | ~~High~~ | ~~Low~~ | ~~P1 ✅~~ |
+| ~~Plot watermarking~~ | ~~Low~~ | ~~Low~~ | ~~P1 ✅~~ |
+| Geometry visualization | Medium | Low | **P1 ✅** |
+| Matching network design (+ baluns/ununs) | High | Medium | **P2 ⭐ NEXT** |
 | Current distribution | Medium | Low | **P2** |
 | Antenna metrics summary | Medium | Low | **P2** |
 | Efficiency analysis | Medium | Low | **P2** |
@@ -294,7 +284,6 @@ Interactive mode where small parameter changes produce instant feedback.
 | Bandwidth optimizer | Medium | Medium | **P3** |
 | Stacking/array analysis | Medium | Medium | **P3** |
 | Antenna comparison | Medium | Medium | **P3** |
-| ~~NEC file import/export~~ | ~~Low~~ | ~~Medium~~ | ~~**P3 ✅**~~ |
 | Near-field calculation | Low | Medium | **P4** |
 | Mutual coupling | Low | Medium | **P4** |
 | Batch simulation | Low | Medium | **P4** |
@@ -308,12 +297,10 @@ Interactive mode where small parameter changes produce instant feedback.
 
 | Feature | Requires |
 |---------|----------|
-| 2D plotting (SWR, Smith, polar, rectangular) | `matplotlib` ≥ 3.7 |
-| 3D radiation pattern (balloon display) | `plotly` ≥ 5.15 (behind PlotRenderer interface) |
+| ~~2D plotting~~ | ~~`matplotlib` ≥ 3.7~~ ✅ Installed |
+| ~~3D radiation pattern~~ | ~~`plotly` ≥ 5.15~~ ✅ Installed |
+| ~~Single-parameter optimizer~~ | ~~No external deps~~ ✅ Built in |
 | Multi-parameter optimizer | `scipy` (add to dependencies) |
-| Smith chart | `matplotlib` + custom polar projection |
-| Single-parameter optimizer | No external deps (golden section / Brent's built in) |
-| ~~NEC file import~~ | ~~NEC2 card format parser (custom)~~ ✅ Implemented |
 | Near-field | PyNEC `ne_card()` / `nh_card()` support |
 | Terrain | Multiple ground model support in PyNEC |
 
@@ -321,13 +308,12 @@ Interactive mode where small parameter changes produce instant feedback.
 
 ## Versioning Plan
 
-| Version | Features |
-|---------|----------|
-| v0.1.0 | Core simulation (create, simulate, pattern, impedance) ✅ |
-| v0.2.0 | Session persistence (save/load), NEC import/export ✅ |
-| v0.3.0 | Beamwidth, plotting (SWR/Smith/polar/rectangular/3D), PlotRenderer abstraction, watermarking |
-| v0.4.0 | Single-parameter optimizer |
-| v0.5.0 | Matching network (+ baluns/ununs), current distribution, efficiency, transmission line |
-| v0.6.0 | Multi-parameter optimizer, bandwidth optimizer, stacking, comparison |
-| v0.7.0 | Batch simulation, report generation |
-| v1.0.0 | Near-field, mutual coupling, terrain, real-time tuning |
+| Version | Features | Status |
+|---------|----------|--------|
+| v0.1.0 | Core simulation (create, simulate, pattern, impedance) | ✅ Complete |
+| v0.2.0 | Session persistence (save/load), NEC import/export | ✅ Complete |
+| v0.3.0 | Beamwidth, plotting (SWR/Smith/polar/rectangular/3D), optimizer, watermarking | ✅ Complete |
+| v0.4.0 | Matching network, current distribution, efficiency, transmission line | Planned |
+| v0.5.0 | Multi-parameter optimizer, bandwidth optimizer, stacking, comparison | Planned |
+| v0.6.0 | Batch simulation, report generation | Planned |
+| v1.0.0 | Near-field, mutual coupling, terrain, real-time tuning | Planned |

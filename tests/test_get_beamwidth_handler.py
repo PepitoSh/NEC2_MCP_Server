@@ -222,6 +222,6 @@ class TestGetBeamwidthFrequencyAutoSelection:
         tools.set_state(state)
         result = tools.get_beamwidth(plane="E")
         assert result["success"] is False
-        assert "Multiple frequencies" in result["error"]
+        assert "Multiple simulation frequencies" in result["error"]
         assert "144.000" in result["error"]
         assert "146.000" in result["error"]

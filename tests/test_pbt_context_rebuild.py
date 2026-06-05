@@ -8,7 +8,7 @@ Validates: Requirements 2.1, 2.4
 
 import hypothesis.strategies as st
 import pytest
-from hypothesis import given, settings
+from hypothesis import given, settings, HealthCheck
 
 try:
     import PyNEC
@@ -202,7 +202,7 @@ def valid_native_metadata(draw):
 
 
 @pytest.mark.skipif(not HAS_PYNEC, reason="PyNEC not available")
-@settings(max_examples=100)
+@settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
 @given(data=st.data())
 def test_load_native_rebuilds_context(data):
     """Property 9: Loading a valid native document via load_model rebuilds

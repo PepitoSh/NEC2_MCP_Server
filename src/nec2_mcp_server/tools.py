@@ -18,6 +18,22 @@ from . import model_manager
 import base64
 import math
 
+
+def _find_pattern_frequency(radiation_patterns: dict, target_freq: float) -> float | None:
+    """Find a matching frequency key in radiation_patterns using tolerance.
+
+    Args:
+        radiation_patterns: Dictionary keyed by frequency floats.
+        target_freq: The target frequency to match.
+
+    Returns:
+        The matching key if found within 1 kHz tolerance, else None.
+    """
+    for key in radiation_patterns:
+        if abs(key - target_freq) < 1e-3:  # 1 kHz tolerance
+            return key
+    return None
+
 from .models import (
     CreateAntennaModelInput,
     FrequencySpec,
@@ -279,23 +295,31 @@ def get_beamwidth(**kwargs) -> dict:
     frequency_mhz = validated_input.frequency_mhz
     if frequency_mhz is None:
         # Auto-select if only one frequency was simulated
-        available_freqs = list(results.radiation_patterns.keys())
-        if len(available_freqs) == 0:
+        sim_freqs = results.frequencies_mhz
+        if len(sim_freqs) == 0:
             return error_response(
-                "No radiation pattern data available. "
-                "Call get_radiation_pattern first to generate pattern data."
+                "No simulation results available. Call run_simulation first."
             )
-        elif len(available_freqs) == 1:
-            frequency_mhz = available_freqs[0]
-        else:
-            freq_list = ", ".join(f"{f:.3f}" for f in sorted(available_freqs))
+        elif len(sim_freqs) > 1:
+            freq_list = ", ".join(f"{f:.3f}" for f in sorted(sim_freqs))
             return error_response(
-                f"Multiple frequencies have radiation pattern data. "
+                f"Multiple simulation frequencies exist. "
                 f"Specify frequency_mhz. Available frequencies: {freq_list}"
             )
+        else:
+            frequency_mhz = sim_freqs[0]
+            # Check if pattern data exists for this frequency
+            matched_key = _find_pattern_frequency(results.radiation_patterns, frequency_mhz)
+            if matched_key is None:
+                return error_response(
+                    "No radiation pattern data available. "
+                    "Call get_radiation_pattern first to generate pattern data."
+                )
+            frequency_mhz = matched_key
 
     # --- Precondition: radiation pattern data must exist for the frequency ---
-    if frequency_mhz not in results.radiation_patterns:
+    matched_key = _find_pattern_frequency(results.radiation_patterns, frequency_mhz)
+    if matched_key is None:
         available_freqs = list(results.radiation_patterns.keys())
         if not available_freqs:
             return error_response(
@@ -308,7 +332,7 @@ def get_beamwidth(**kwargs) -> dict:
             f"Available frequencies with pattern data: {freq_list}"
         )
 
-    pattern_data = results.radiation_patterns[frequency_mhz]
+    pattern_data = results.radiation_patterns[matched_key]
 
     # --- Extract plane cuts ---
     plane = validated_input.plane
@@ -461,6 +485,12 @@ def plot_impedance(**kwargs) -> dict:
     resistances = [pt.resistance_ohms for pt in results.impedance_data]
     reactances = [pt.reactance_ohms for pt in results.impedance_data]
 
+    # Sort by frequency for correct plotting (esp. Smith chart locus)
+    sorted_data = sorted(zip(frequencies_mhz, resistances, reactances), key=lambda t: t[0])
+    frequencies_mhz = [t[0] for t in sorted_data]
+    resistances = [t[1] for t in sorted_data]
+    reactances = [t[2] for t in sorted_data]
+
     plot_type = validated_input.plot_type
     fmt = validated_input.format
     ref_z = validated_input.reference_impedance
@@ -560,8 +590,14 @@ def _compute_swr_values(
         z = complex(r, x)
         z0_complex = complex(z0, 0)
 
+        # Guard against zero denominator (negative resistance edge case)
+        denominator = z + z0_complex
+        if abs(denominator) < 1e-12:
+            swr_values.append(999.0)
+            continue
+
         # Reflection coefficient
-        gamma = (z - z0_complex) / (z + z0_complex)
+        gamma = (z - z0_complex) / denominator
         gamma_mag = abs(gamma)
 
         # Clamp to avoid division by zero when |Γ| ≈ 1
@@ -670,23 +706,31 @@ def plot_radiation_pattern(**kwargs) -> dict:
     # --- Frequency auto-selection ---
     frequency_mhz = validated_input.frequency_mhz
     if frequency_mhz is None:
-        available_freqs = list(results.radiation_patterns.keys())
-        if len(available_freqs) == 0:
+        sim_freqs = results.frequencies_mhz
+        if len(sim_freqs) == 0:
             return error_response(
-                "No radiation pattern data available. "
-                "Call get_radiation_pattern first to generate pattern data."
+                "No simulation results available. Call run_simulation first."
             )
-        elif len(available_freqs) == 1:
-            frequency_mhz = available_freqs[0]
-        else:
-            freq_list = ", ".join(f"{f:.3f}" for f in sorted(available_freqs))
+        elif len(sim_freqs) > 1:
+            freq_list = ", ".join(f"{f:.3f}" for f in sorted(sim_freqs))
             return error_response(
-                f"Multiple frequencies have radiation pattern data. "
+                f"Multiple simulation frequencies exist. "
                 f"Specify frequency_mhz. Available frequencies: {freq_list}"
             )
+        else:
+            frequency_mhz = sim_freqs[0]
+            # Check if pattern data exists for this frequency
+            matched_key = _find_pattern_frequency(results.radiation_patterns, frequency_mhz)
+            if matched_key is None:
+                return error_response(
+                    "No radiation pattern data available. "
+                    "Call get_radiation_pattern first to generate pattern data."
+                )
+            frequency_mhz = matched_key
 
     # --- Precondition: radiation pattern data must exist for the frequency ---
-    if frequency_mhz not in results.radiation_patterns:
+    matched_key = _find_pattern_frequency(results.radiation_patterns, frequency_mhz)
+    if matched_key is None:
         available_freqs = list(results.radiation_patterns.keys())
         if not available_freqs:
             return error_response(
@@ -699,7 +743,7 @@ def plot_radiation_pattern(**kwargs) -> dict:
             f"Available frequencies with pattern data: {freq_list}"
         )
 
-    pattern_data = results.radiation_patterns[frequency_mhz]
+    pattern_data = results.radiation_patterns[matched_key]
     plot_type = validated_input.plot_type
 
     # --- Dispatch based on plot_type ---
@@ -906,3 +950,75 @@ def optimize_antenna(**kwargs) -> dict:
         return model_manager.optimize_antenna(validated_input, _state)
     except Exception as e:
         return error_response(f"Optimization error: {str(e)}")
+
+
+def plot_geometry() -> dict:
+    """Handle the plot_geometry tool call.
+
+    Generates an interactive 3D visualization of the antenna wire structure,
+    feed points, and ground plane. Requires only that a model exists — no
+    simulation needed.
+
+    Returns:
+        A response dict with success/error envelope containing HTML content.
+    """
+    # --- Precondition: antenna model must exist ---
+    if not _state.has_model():
+        return error_response(
+            "No antenna model exists. Call create_antenna_model first."
+        )
+
+    # --- Extract wire and source data from state ---
+    model_input = _state.model_input
+    if model_input is None:
+        return error_response(
+            "No antenna model exists. Call create_antenna_model first."
+        )
+
+    # Build wire dicts for the renderer
+    wires_data = []
+    for wire in model_input.wires:
+        wires_data.append({
+            "x1": wire.x1, "y1": wire.y1, "z1": wire.z1,
+            "x2": wire.x2, "y2": wire.y2, "z2": wire.z2,
+        })
+
+    # Compute feed point 3D positions
+    feed_points = []
+    for source in model_input.sources:
+        wire = model_input.wires[source.wire_index]
+        total_segments = wire.segments
+        # Center of the segment (segments are 1-based)
+        t = (source.segment_index - 0.5) / total_segments
+        x = wire.x1 + t * (wire.x2 - wire.x1)
+        y = wire.y1 + t * (wire.y2 - wire.y1)
+        z = wire.z1 + t * (wire.z2 - wire.z1)
+        feed_points.append((x, y, z))
+
+    # Determine ground type
+    ground_type = None
+    if model_input.ground is not None:
+        ground_type = model_input.ground.type
+
+    # --- Get renderer and render ---
+    try:
+        renderer = get_renderer("geometry")
+    except ValueError as e:
+        return error_response(str(e))
+
+    try:
+        result = renderer.render_geometry(
+            wires=wires_data,
+            feed_points=feed_points,
+            ground_type=ground_type,
+            watermark=_watermark_config,
+        )
+    except Exception as e:
+        return error_response(
+            f"Rendering failed for plot type 'geometry': {str(e)}"
+        )
+
+    return success_response({
+        "content": result.html_content,
+        "content_type": result.content_type,
+    })

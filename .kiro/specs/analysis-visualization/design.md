@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document describes the technical design for the analysis and visualization layer of the NEC2 MCP server. It adds four new tools — `get_beamwidth`, `plot_impedance`, `plot_radiation_pattern`, and `optimize_antenna` — plus a `PlotRenderer` abstraction that strictly decouples tool logic from rendering backends, and an optional server-level watermark configuration.
+This document describes the technical design for the analysis and visualization layer of the NEC2 MCP server. It adds five new tools — `get_beamwidth`, `plot_impedance`, `plot_radiation_pattern`, `plot_geometry`, and `optimize_antenna` — plus a `PlotRenderer` abstraction that strictly decouples tool logic from rendering backends, and an optional server-level watermark configuration.
 
 The design preserves the existing single-model, stateful architecture. All new tools follow the same validation → execution → response envelope pattern established in Phase 1. Rendering is mediated entirely through a Python Protocol (`PlotRenderer`) — the tool layer never imports matplotlib or Plotly directly. This allows backend replacement without touching tool or model_manager code.
 
@@ -11,7 +11,7 @@ The design preserves the existing single-model, stateful architecture. All new t
 1. **PlotRenderer as strict boundary** — A Python `Protocol` (runtime-checkable) defines the interface for all six plot types. Concrete renderers (`MatplotlibRenderer`, `PlotlyRenderer`) implement this protocol. Tools obtain renderers via a factory — never by direct instantiation.
 2. **Stateless renderers** — Each render method call produces output from input data alone. No shared mutable state between calls.
 3. **SVG default for 2D, HTML for 3D** — 2D plots default to SVG (resolution-independent, editable, compact for line art). 3D surfaces always return self-contained HTML with embedded Plotly.js (no CDN dependency).
-4. **No scipy for optimizer** — Golden section search and Brent's method are implemented directly. The search interval contracts until tolerance is met or max_iterations is reached.
+4. **No scipy for optimizer** — Golden section search is implemented directly. The search interval contracts until tolerance is met or max_iterations is reached.
 5. **Watermark is server-level config** — Configured once at startup (or via a config parameter), flows as an optional argument through the PlotRenderer interface. Not per-call.
 6. **Explicit axis scales** — SWR/impedance plots use linear axes. Polar/rectangular patterns use linear-in-dB. 3D uses linear power gain (10^(dBi/10)) normalized to peak (max radius = 1.0, min radius = 0.01 for nulls).
 7. **Penalty values for failed optimizer simulations** — 999.0 (SWR), -999.0 (gain), 999999.0 (impedance distance). This lets the search continue past solver failures.
@@ -54,7 +54,7 @@ graph TD
 | **PlotlyRenderer** | Implements 3D surface plot producing self-contained HTML |
 | **Model Manager** | Orchestrates simulation, beamwidth computation, optimization |
 | **Beamwidth Calculator** | Pure function: pattern data → beamwidth results (interpolation at threshold crossings) |
-| **Optimizer Engine** | Golden section / Brent's method: iterates simulate-evaluate-narrow loop |
+| **Optimizer Engine** | Golden section search: iterates simulate-evaluate-narrow loop |
 
 ### New Module Layout
 
@@ -73,7 +73,7 @@ src/nec2_mcp_server/
 │   ├── plotly_renderer.py      (3D HTML implementation)
 │   └── watermark.py       (WatermarkConfig dataclass)
 ├── beamwidth.py           (pure beamwidth computation)
-└── optimizer.py           (golden section / Brent's method)
+└── optimizer.py           (golden section search, no scipy)
 ```
 
 ## Components and Interfaces
@@ -162,6 +162,14 @@ class PlotRenderer(Protocol):
         gain_dbi_grid: list[list[float]],  # [theta_idx][phi_idx]
         watermark: Optional["WatermarkConfig"] = None,
     ) -> PlotResult3D: ...
+
+    def render_geometry(
+        self,
+        wires: list[dict],       # [{x1, y1, z1, x2, y2, z2, radius}]
+        sources: list[dict],     # [{wire_index, segment_index}]
+        ground_type: Optional[str],  # "free_space", "perfect", "real", or None
+        watermark: Optional["WatermarkConfig"] = None,
+    ) -> PlotResult3D: ...
 ```
 
 ### 2. Watermark Configuration (`renderers/watermark.py`)
@@ -193,34 +201,40 @@ from typing import Optional
 from .protocol import PlotRenderer
 from .watermark import WatermarkConfig
 
-# Registry: plot_type -> renderer class
-_RENDERER_MAP: dict[str, type] = {}
+# Registry: plot_type -> (module_path, class_name) for lazy loading
+_RENDERER_PATHS: dict[str, tuple[str, str]] = {}
 _instances: dict[str, PlotRenderer] = {}
 
-def register_renderer(plot_type: str, renderer_class: type) -> None:
-    """Register a renderer class for a plot type."""
-    _RENDERER_MAP[plot_type] = renderer_class
+def register_renderer(plot_type: str, module_path: str, class_name: str) -> None:
+    """Register a renderer class for a plot type using lazy module references."""
+    _RENDERER_PATHS[plot_type] = (module_path, class_name)
 
 def get_renderer(plot_type: str) -> PlotRenderer:
     """Obtain a renderer instance for the given plot type.
     
     Raises ValueError if no renderer is registered for the plot type.
     Renderer instances are cached (stateless, so sharing is safe).
+    The renderer module is imported on first access, not at package import.
     """
-    if plot_type not in _RENDERER_MAP:
+    if plot_type not in _RENDERER_PATHS:
         raise ValueError(f"No renderer registered for plot type: {plot_type}")
     if plot_type not in _instances:
-        _instances[plot_type] = _RENDERER_MAP[plot_type]()
+        import importlib
+        module_path, class_name = _RENDERER_PATHS[plot_type]
+        module = importlib.import_module(module_path)
+        renderer_class = getattr(module, class_name)
+        _instances[plot_type] = renderer_class()
     return _instances[plot_type]
 
-# Default registration (executed at import time)
+# Default registration (no heavy imports happen here)
 def _register_defaults():
-    from .matplotlib_renderer import MatplotlibRenderer
-    from .plotly_renderer import PlotlyRenderer
+    _mpl = "nec2_mcp_server.renderers.matplotlib_renderer"
+    _plotly = "nec2_mcp_server.renderers.plotly_renderer"
     
     for pt in ("swr_vs_freq", "smith_chart", "z_vs_freq", "polar", "rectangular"):
-        register_renderer(pt, MatplotlibRenderer)
-    register_renderer("3d_surface", PlotlyRenderer)
+        register_renderer(pt, _mpl, "_MatplotlibRenderer")
+    register_renderer("3d_surface", _plotly, "_PlotlyRenderer")
+    register_renderer("geometry", _plotly, "_PlotlyRenderer")
 
 _register_defaults()
 ```
@@ -271,6 +285,7 @@ class OptimizationResult:
     achieved_metric: float
     iterations: int
     converged: bool
+    all_failed: bool = False
     warnings: list[str]  # iteration indices where simulation failed
 
 def golden_section_search(
@@ -279,14 +294,16 @@ def golden_section_search(
     b: float,
     tolerance: float,
     max_iterations: int,
-    minimize: bool = True,
+    penalty_value: float = 999.0,
 ) -> OptimizationResult:
     """Golden section search over [a, b].
     
     The objective function is called with parameter values and returns
-    the metric to minimize (or maximize if minimize=False).
+    the metric to minimize. The caller negates gain for maximization.
     
-    Convergence: stops when (b - a) < tolerance.
+    Convergence: stops when (b - a) < tolerance or max_iterations reached.
+    Failed evaluations receive the penalty_value and a warning is recorded.
+    If ALL evaluations fail, all_failed is set to True.
     """
 ```
 
@@ -304,15 +321,18 @@ def optimize_antenna(validated_input, state) -> dict:
        d. Evaluates metric (SWR, gain, or impedance distance)
        e. Returns metric value (or penalty on failure)
     3. Calls golden_section_search with bounds and tolerance
-    4. Sets model to optimal value state
-    5. Computes goal_satisfied from threshold (if provided):
+    4. If ALL evaluations failed: returns error response
+    5. Sets model to optimal value state
+    6. Computes goal_satisfied from threshold (if provided):
        - min_swr: achieved_metric <= threshold
        - max_gain: achieved_metric >= threshold
        - target_impedance: achieved_metric <= threshold
        - If no threshold provided: goal_satisfied = None
-    6. Returns result with goal_satisfied field
+    7. Returns result with goal_satisfied field
     """
 ```
+
+**Gain evaluation:** The `_get_max_gain_from_state()` helper uses `rp.get_gain_tot()` to retrieve the full n_theta × n_phi gain array. This ensures maxima at any phi angle are considered, not just phi=0. A coarse 10-degree resolution is used for speed during optimization iterations.
 
 ### 7. New Pydantic Input Models (`models.py` additions)
 
@@ -582,6 +602,59 @@ def _make_impedance_objective(state, wire_index, prop, freq_mhz, target_r, targe
     return objective
 ```
 
+### 10. Geometry Visualization (`plot_geometry` tool handler)
+
+The `plot_geometry` tool renders the antenna wire structure as an interactive 3D HTML visualization, reusing the existing PlotlyRenderer through the PlotRenderer protocol.
+
+**Tool Handler Flow:**
+
+```python
+def plot_geometry(state, watermark_config) -> dict:
+    """Generate a 3D visualization of the antenna wire geometry.
+    
+    1. Check precondition: model must exist
+    2. Extract wire coordinates, source locations, ground type from state
+    3. Compute feed point positions (midpoint of source segment on each wire)
+    4. Call renderer factory: get_renderer("geometry")
+    5. renderer.render_geometry(wires, sources, ground_type, watermark)
+    6. Return response with html_content and content_type
+    """
+```
+
+**PlotlyRenderer `render_geometry` implementation:**
+
+- Render each wire as a 3D line trace (Scatter3d, mode="lines") with wire radius indicated by line width
+- Render feed points as colored markers (Scatter3d, mode="markers") at the source segment position
+- If ground_type is "perfect" or "real", render a semi-transparent Surface at z=0
+- Include labeled X, Y, Z axes with tick marks in meters
+- Interactive camera: rotation, zoom, pan (same as 3D radiation pattern)
+- Self-contained HTML with embedded Plotly.js (no CDN)
+- Apply watermark as fixed-position HTML overlay if configured
+
+**Renderer Registration:**
+
+The factory registers `PlotlyRenderer` for the `"geometry"` plot type alongside `"3d_surface"`:
+
+```python
+register_renderer("3d_surface", PlotlyRenderer)
+register_renderer("geometry", PlotlyRenderer)
+```
+
+**Feed Point Position Calculation:**
+
+For each source definition `{wire_index, segment_index}`, the feed point 3D position is computed by linear interpolation along the wire:
+
+```python
+def _compute_feed_position(wire, segment_index):
+    """Compute 3D position of a segment on a wire."""
+    total_segments = wire["segments"]
+    t = (segment_index - 0.5) / total_segments  # center of segment
+    x = wire["x1"] + t * (wire["x2"] - wire["x1"])
+    y = wire["y1"] + t * (wire["y2"] - wire["y1"])
+    z = wire["z1"] + t * (wire["z2"] - wire["z1"])
+    return (x, y, z)
+```
+
 ## Correctness Properties
 
 *A property is a characteristic or behavior that should hold true across all valid executions of a system — essentially, a formal statement about what the system should do. Properties serve as the bridge between human-readable specifications and machine-verifiable correctness guarantees.*
@@ -724,6 +797,12 @@ def _make_impedance_objective(state, wire_index, prop, freq_mhz, target_r, targe
 
 **Validates: Requirements 8.10**
 
+### Property 24: Geometry Visualization Wire Fidelity
+
+*For any* antenna model with N wires, the geometry visualization SHALL render exactly N line segments, each connecting the wire's (x1,y1,z1) to (x2,y2,z2) coordinates. *For any* model with M excitation sources, the visualization SHALL render exactly M feed point markers. *For any* model with ground type "perfect" or "real", a ground plane element SHALL be present in the output; for "free_space" or no ground, no ground plane element SHALL be present.
+
+**Validates: Requirements 9.2, 9.3, 9.5**
+
 ## Error Handling
 
 ### Error Categories
@@ -731,6 +810,7 @@ def _make_impedance_objective(state, wire_index, prop, freq_mhz, target_r, targe
 | Category | Trigger | Response |
 |----------|---------|----------|
 | **No model** | `optimize_antenna` or tool requiring model called with no model | `error_response("No antenna model exists. Call create_antenna_model first.")` |
+| **No model (geometry)** | `plot_geometry` called with no model | `error_response("No antenna model exists. Call create_antenna_model first.")` |
 | **No results** | `get_beamwidth`, `plot_impedance`, `plot_radiation_pattern` called without simulation results | `error_response("No simulation results available. Call run_simulation first.")` |
 | **No pattern data** | `get_beamwidth` or `plot_radiation_pattern` called when radiation pattern has not been generated for the requested frequency | `error_response("No radiation pattern data for {freq} MHz. Call get_radiation_pattern first.")` |
 | **Frequency not found** | Requested frequency not in simulation results | `error_response("Frequency {freq} MHz not found. Available: [...]")` |

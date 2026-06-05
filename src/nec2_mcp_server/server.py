@@ -417,6 +417,20 @@ def optimize_antenna(
     return tools.optimize_antenna(**kwargs)
 
 
+@mcp.tool()
+def plot_geometry() -> dict:
+    """Generate an interactive 3D visualization of the antenna wire structure.
+
+    Renders the current antenna model's wire geometry, feed point locations,
+    and ground plane (if applicable) as a self-contained HTML document with
+    embedded Plotly.js. No simulation is required — only a model must exist.
+
+    Returns:
+        Response envelope with self-contained HTML content on success, or error.
+    """
+    return tools.plot_geometry()
+
+
 # ---------------------------------------------------------------------------
 # Entry point for stdio transport (Requirement 5.1)
 # ---------------------------------------------------------------------------

@@ -1,17 +1,67 @@
 # Feature: analysis-visualization, Property 22: Watermark Image Scaling
 """Property-based test: Image watermark renders without error regardless of
-image content. We verify no crash with various base64 inputs.
+image dimensions. We verify no crash with various valid PNG inputs.
 
 **Validates: Requirements 8.6**
 """
 
 import base64
+import struct
+import zlib
 
 import hypothesis.strategies as st
 from hypothesis import given, settings
 
 from nec2_mcp_server.renderers.matplotlib_renderer import MatplotlibRenderer
 from nec2_mcp_server.renderers.watermark import WatermarkConfig
+
+
+# =============================================================================
+# Helpers
+# =============================================================================
+
+
+def _make_minimal_png(width: int, height: int, color: tuple[int, int, int]) -> bytes:
+    """Create a minimal valid PNG image with a solid color.
+
+    Args:
+        width: Image width in pixels (must be >= 1).
+        height: Image height in pixels (must be >= 1).
+        color: RGB tuple (0-255 each).
+
+    Returns:
+        Bytes of a valid PNG file.
+    """
+
+    def _chunk(chunk_type: bytes, data: bytes) -> bytes:
+        """Build a PNG chunk with CRC."""
+        out = struct.pack(">I", len(data)) + chunk_type + data
+        crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+        out += struct.pack(">I", crc)
+        return out
+
+    # PNG signature
+    sig = b"\x89PNG\r\n\x1a\n"
+
+    # IHDR: width, height, bit depth=8, color type=2 (RGB), compression=0,
+    # filter=0, interlace=0
+    ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    ihdr = _chunk(b"IHDR", ihdr_data)
+
+    # IDAT: raw image data (filter byte 0 + RGB pixels per row)
+    raw_rows = []
+    for _ in range(height):
+        row = b"\x00"  # filter type: None
+        row += bytes(color) * width
+        raw_rows.append(row)
+    raw_data = b"".join(raw_rows)
+    compressed = zlib.compress(raw_data)
+    idat = _chunk(b"IDAT", compressed)
+
+    # IEND
+    iend = _chunk(b"IEND", b"")
+
+    return sig + ihdr + idat + iend
 
 
 # =============================================================================
@@ -38,11 +88,15 @@ def swr_plot_data(draw):
 
 
 @st.composite
-def random_base64_image(draw):
-    """Generate a random base64-encoded string simulating image data."""
-    # Generate random bytes and encode as base64
-    raw_bytes = draw(st.binary(min_size=10, max_size=200))
-    return base64.b64encode(raw_bytes).decode("ascii")
+def random_png_image(draw):
+    """Generate a valid PNG image with random dimensions and color."""
+    width = draw(st.integers(min_value=1, max_value=32))
+    height = draw(st.integers(min_value=1, max_value=32))
+    r = draw(st.integers(min_value=0, max_value=255))
+    g = draw(st.integers(min_value=0, max_value=255))
+    b = draw(st.integers(min_value=0, max_value=255))
+    png_bytes = _make_minimal_png(width, height, (r, g, b))
+    return base64.b64encode(png_bytes).decode("ascii")
 
 
 # =============================================================================
@@ -51,7 +105,7 @@ def random_base64_image(draw):
 
 
 @settings(max_examples=10, deadline=None)
-@given(data=swr_plot_data(), image_b64=random_base64_image())
+@given(data=swr_plot_data(), image_b64=random_png_image())
 def test_image_watermark_no_crash(data, image_b64):
     """Property: Image watermark renders without error regardless of image content.
 

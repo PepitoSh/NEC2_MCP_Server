@@ -68,42 +68,50 @@ def _apply_watermark(fig: plt.Figure, watermark: Optional[WatermarkConfig]) -> N
             transform=fig.transFigure,
         )
     elif watermark.image_base64 is not None:
-        # For image watermarks, decode and place as an inset image
+        # For image watermarks, decode and place as an inset image.
+        # WatermarkConfig validates PNG format at construction time, so
+        # base64 decoding and PNG reading should always succeed here.
         import base64
 
         image_data = base64.b64decode(watermark.image_base64)
         image_buf = io.BytesIO(image_data)
+        from matplotlib.image import imread
+
         try:
-            from matplotlib.image import imread
-
             img = imread(image_buf, format="png")
-            # Scale image to max 15% of figure width
-            fig_width_px = fig.get_figwidth() * fig.dpi
-            fig_height_px = fig.get_figheight() * fig.dpi
-            img_height, img_width = img.shape[:2]
-            max_width = fig_width_px * 0.15
-            scale = min(max_width / img_width, 1.0)
-            # Create an axes for the watermark image
-            img_w_norm = (img_width * scale) / fig_width_px
-            img_h_norm = (img_height * scale) / fig_height_px
-            # Adjust position to keep image within bounds
-            img_x = x - img_w_norm if "right" in watermark.position else x
-            img_y = y - img_h_norm if "top" in watermark.position else y
-            ax_img = fig.add_axes(
-                [img_x, img_y, img_w_norm, img_h_norm], anchor="SE"
+        except Exception as e:
+            raise ValueError(
+                f"Failed to render watermark image: {e}"
             )
-            ax_img.imshow(img, alpha=watermark.opacity)
-            ax_img.axis("off")
-        except Exception:
-            # If image watermark fails, silently skip
-            pass
+        # Scale image to max 15% of figure's smallest dimension
+        fig_width_px = fig.get_figwidth() * fig.dpi
+        fig_height_px = fig.get_figheight() * fig.dpi
+        min_dimension = min(fig_width_px, fig_height_px)
+        img_height, img_width = img.shape[:2]
+        max_size = min_dimension * 0.15
+        scale = min(max_size / max(img_width, img_height), 1.0)
+        # Create an axes for the watermark image
+        img_w_norm = (img_width * scale) / fig_width_px
+        img_h_norm = (img_height * scale) / fig_height_px
+        # Adjust position to keep image within bounds
+        img_x = x - img_w_norm if "right" in watermark.position else x
+        img_y = y - img_h_norm if "top" in watermark.position else y
+        ax_img = fig.add_axes(
+            [img_x, img_y, img_w_norm, img_h_norm], anchor="SE"
+        )
+        ax_img.imshow(img, alpha=watermark.opacity)
+        ax_img.axis("off")
 
 
-class MatplotlibRenderer:
+class _MatplotlibRenderer:
     """Concrete renderer using matplotlib for all 2D plot types.
 
     Implements the PlotRenderer protocol. Stateless — each method call
     produces output from input data alone.
+
+    NOTE: This class is internal. Use the renderer factory
+    (``renderers.get_renderer``) to obtain instances in production code.
+    Direct instantiation is permitted in test code for isolation testing.
     """
 
     def render_swr_plot(
@@ -682,3 +690,20 @@ class MatplotlibRenderer:
         raise NotImplementedError(
             "MatplotlibRenderer does not support 3D surface rendering"
         )
+
+    def render_geometry(
+        self,
+        wires: list[dict],
+        feed_points: list[tuple[float, float, float]],
+        ground_type: Optional[str],
+        watermark: Optional[WatermarkConfig] = None,
+    ) -> PlotResult3D:
+        """Not supported by MatplotlibRenderer — use PlotlyRenderer for 3D."""
+        raise NotImplementedError(
+            "MatplotlibRenderer does not support 3D geometry rendering"
+        )
+
+
+# Public alias for backward compatibility and test code.
+# Production code should use the renderers.get_renderer() factory.
+MatplotlibRenderer = _MatplotlibRenderer

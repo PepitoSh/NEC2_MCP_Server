@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nec2-mcp-server"
-version = "0.2.0"
+version = "0.3.0"
 description = "An MCP server wrapping NEC2 for antenna simulation"
 requires-python = ">=3.10"
 dependencies = [
@@ -28,3 +28,18 @@ packages = ["src/nec2_mcp_server"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "unit: Fast deterministic unit tests (no PyNEC, no rendering)",
+    "property: Hypothesis property-based tests (may be slow)",
+    "integration: End-to-end tests requiring PyNEC",
+    "pynec: Tests that require a working PyNEC installation",
+    "rendering: Tests that exercise matplotlib or plotly rendering",
+    "slow: Tests that take >5s individually or use high Hypothesis example counts",
+]
+
+# Test profile commands (run via: pytest -m <marker>)
+# Fast smoke:     pytest -m "unit and not slow"
+# Standard PR:    pytest -m "not integration and not slow"
+# Full suite:     pytest
+# PBT only:       pytest -m property
+# Integration:    pytest -m integration

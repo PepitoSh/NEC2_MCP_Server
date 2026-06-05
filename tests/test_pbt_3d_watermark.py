@@ -78,7 +78,7 @@ def test_3d_image_watermark_as_fixed_overlay():
 
     **Validates: Requirements 8.10**
     """
-    watermark = WatermarkConfig(image_base64="aW1hZ2VkYXRh")
+    watermark = WatermarkConfig(image_base64="iVBORw0KGgo=")
 
     renderer = PlotlyRenderer()
     result = renderer.render_3d_surface(

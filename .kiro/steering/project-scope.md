@@ -20,7 +20,8 @@ This repository develops the **NEC2 MCP server** — a standalone Model Context 
 7. Compute beamwidth from existing pattern data (`get_beamwidth`) — Phase 2
 8. Generate impedance/SWR plots as SVG/PNG (`plot_impedance`) — Phase 2
 9. Generate radiation pattern plots as SVG/PNG/3D HTML (`plot_radiation_pattern`) — Phase 2
-10. Optimize a single antenna parameter against a target metric (`optimize_antenna`) — Phase 2
+10. Visualize antenna wire geometry in interactive 3D (`plot_geometry`) — Phase 2
+11. Optimize a single antenna parameter against a target metric (`optimize_antenna`) — Phase 2
 
 ## What this server does NOT do
 
