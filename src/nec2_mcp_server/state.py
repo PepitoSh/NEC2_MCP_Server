@@ -6,6 +6,7 @@ Enforces lifecycle rules: replacing a model clears previous simulation results.
 
 from __future__ import annotations
 
+import gc
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -57,14 +58,31 @@ class ServerState:
     def replace_model(self, ctx: Any, metadata: Any, model_input: Optional[CreateAntennaModelInput] = None) -> None:
         """Replace the current model with a new one, discarding previous results.
 
+        Explicitly clears the old context reference before assigning the new one
+        to avoid deferred garbage collection of native PyNEC objects (which can
+        cause segfaults if the C++ destructor runs at an unpredictable time).
+
         Args:
             ctx: The new PyNEC nec_context object.
             metadata: The new ModelMetadata describing the antenna model.
             model_input: Optional validated CreateAntennaModelInput for serialization.
         """
+        # Explicitly release the old native context before assigning the new one.
+        # This prevents the old C++ nec_context from lingering until Python's
+        # cyclic GC collects it (which can happen during idle time and crash the
+        # server process with a segfault in the native destructor).
+        old_context = self.context
+        self.context = None
+        self.simulation_results = None
+        del old_context
+        # Force immediate GC of the native object rather than letting it happen
+        # unpredictably during idle time (which causes ClosedResourceError on
+        # the client side when the server process dies from a native crash).
+        gc.collect()
+
+        # Now assign the new model
         self.context = ctx
         self.model_metadata = metadata
-        self.simulation_results = None
         self.rp_call_count = 0
         self.model_input = model_input
         self.native_metadata = None

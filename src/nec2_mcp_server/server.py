@@ -4,20 +4,37 @@ Creates a FastMCP instance, registers all tools, and runs over stdio transport.
 At startup, verifies that PyNEC is importable — exits with code 1 if not.
 Loads optional watermark configuration from environment variables.
 
+The server is designed to run indefinitely over stdio pipes. It has NO idle
+timeout and will only exit when stdin is closed or an unrecoverable error occurs.
+
 Requirements: 5.1, 5.2, 5.3, 5.4, 7.1, 8.7, 8.8
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from typing import List, Optional
 
 from fastmcp import FastMCP
 
+# ---------------------------------------------------------------------------
+# Logging configuration — all diagnostics go to stderr so they don't corrupt
+# the JSON-RPC stdio transport on stdout.
+# ---------------------------------------------------------------------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="[nec2-mcp-server] %(levelname)s %(asctime)s — %(message)s",
+    stream=sys.stderr,
+)
+logger = logging.getLogger("nec2_mcp_server")
+
 from .state import ServerState
 from .renderers.watermark import WatermarkConfig
 from . import tools
+
+import atexit
 
 # ---------------------------------------------------------------------------
 # Startup check: verify PyNEC is available (Requirement 5.4)
@@ -116,6 +133,19 @@ tools.set_state(_state)
 # Load watermark config from environment and pass to tools module
 _watermark_config = _load_watermark_config()
 tools.set_watermark_config(_watermark_config)
+
+# ---------------------------------------------------------------------------
+# Lifecycle diagnostics — log when the server process is exiting so the parent
+# process (which sees ClosedResourceError) can correlate with stderr output.
+# ---------------------------------------------------------------------------
+
+
+def _on_exit():
+    logger.info("Server process is shutting down (atexit handler fired).")
+
+
+atexit.register(_on_exit)
+logger.info("NEC2 MCP Server initialized — ready to accept stdio connections.")
 
 
 # ---------------------------------------------------------------------------

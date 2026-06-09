@@ -309,6 +309,22 @@ class _PlotlyRenderer:
 
         # --- Build figure ---
         fig = go.Figure(data=traces)
+
+        # Compute camera distance to show the entire model at first sight.
+        # Use the bounding box diagonal to set the eye distance proportionally.
+        all_x = [w["x1"] for w in wires] + [w["x2"] for w in wires]
+        all_y = [w["y1"] for w in wires] + [w["y2"] for w in wires]
+        all_z = [w["z1"] for w in wires] + [w["z2"] for w in wires]
+        dx = max(all_x) - min(all_x) if all_x else 1.0
+        dy = max(all_y) - min(all_y) if all_y else 1.0
+        dz = max(all_z) - min(all_z) if all_z else 1.0
+        # Diagonal of bounding box (minimum 1.0 to avoid degenerate case)
+        diag = max((dx**2 + dy**2 + dz**2) ** 0.5, 1.0)
+        # Scale eye distance: 1.8x diagonal gives a comfortable full-model view
+        eye_dist = 1.8 * diag / max(dx, dy, dz, 1.0)
+        # Clamp to reasonable range
+        eye_dist = max(eye_dist, 1.8)
+
         fig.update_layout(
             title="Antenna Geometry",
             scene=dict(
@@ -317,11 +333,21 @@ class _PlotlyRenderer:
                 zaxis=dict(title="Z (m)"),
                 aspectmode="data",
                 camera=dict(
-                    eye=dict(x=1.5, y=1.5, z=1.0),
+                    eye=dict(x=eye_dist, y=eye_dist, z=eye_dist * 0.7),
                 ),
             ),
             margin=dict(l=0, r=0, t=40, b=0),
             showlegend=True,
+            legend=dict(
+                x=1,
+                y=1,
+                xanchor="right",
+                yanchor="top",
+                bgcolor="rgba(255,255,255,0.8)",
+                bordercolor="rgba(0,0,0,0.3)",
+                borderwidth=1,
+                font=dict(size=11),
+            ),
         )
 
         # Generate self-contained HTML with embedded Plotly.js
