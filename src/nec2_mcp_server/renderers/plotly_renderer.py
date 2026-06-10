@@ -39,6 +39,8 @@ class _PlotlyRenderer:
         bandwidth_edges: Optional[tuple[float, float]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Not supported by PlotlyRenderer — use MatplotlibRenderer for 2D."""
         raise NotImplementedError(
@@ -53,6 +55,8 @@ class _PlotlyRenderer:
         reference_impedance: float,
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Not supported by PlotlyRenderer — use MatplotlibRenderer for 2D."""
         raise NotImplementedError(
@@ -66,6 +70,8 @@ class _PlotlyRenderer:
         reactances: list[float],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Not supported by PlotlyRenderer — use MatplotlibRenderer for 2D."""
         raise NotImplementedError(
@@ -80,6 +86,8 @@ class _PlotlyRenderer:
         second_trace: Optional[tuple[list[float], list[float], str]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Not supported by PlotlyRenderer — use MatplotlibRenderer for 2D."""
         raise NotImplementedError(
@@ -94,6 +102,8 @@ class _PlotlyRenderer:
         second_trace: Optional[tuple[list[float], list[float], str]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Not supported by PlotlyRenderer — use MatplotlibRenderer for 2D."""
         raise NotImplementedError(

@@ -723,11 +723,15 @@ class PlotImpedanceInput(BaseModel):
     plot_type: one of "swr_vs_freq", "smith_chart", "z_vs_freq".
     format: output image format — "svg" (default) or "png".
     reference_impedance: positive float (default 50.0 ohms) for SWR/Smith normalization.
+    width: image width in pixels (100–2000). Default 800.
+    height: image height in pixels (100–2000). Default 600.
     """
 
     plot_type: Literal["swr_vs_freq", "smith_chart", "z_vs_freq"]
     format: Literal["svg", "png"] = "svg"
     reference_impedance: float = Field(default=50.0, gt=0)
+    width: int = Field(default=800, ge=100, le=2000)
+    height: int = Field(default=600, ge=100, le=2000)
 
     @field_validator("reference_impedance")
     @classmethod
@@ -744,12 +748,16 @@ class PlotRadiationPatternInput(BaseModel):
     frequency_mhz: optional positive float for frequency selection.
     plane: which cut plane(s) — "E", "H", or "both" (default "both", 2D only).
     format: output image format — "svg" (default) or "png" (2D only).
+    width: image width in pixels (100–2000). Default 800. Ignored for 3d_surface.
+    height: image height in pixels (100–2000). Default 600. Ignored for 3d_surface.
     """
 
     plot_type: Literal["polar", "rectangular", "3d_surface"]
     frequency_mhz: Optional[float] = None
     plane: Literal["E", "H", "both"] = "both"
     format: Literal["svg", "png"] = "svg"
+    width: int = Field(default=800, ge=100, le=2000)
+    height: int = Field(default=600, ge=100, le=2000)
 
     @field_validator("frequency_mhz")
     @classmethod

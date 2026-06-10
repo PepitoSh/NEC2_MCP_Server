@@ -494,6 +494,8 @@ def plot_impedance(**kwargs) -> dict:
     plot_type = validated_input.plot_type
     fmt = validated_input.format
     ref_z = validated_input.reference_impedance
+    req_width = validated_input.width
+    req_height = validated_input.height
 
     # --- Get renderer ---
     try:
@@ -524,6 +526,8 @@ def plot_impedance(**kwargs) -> dict:
                 bandwidth_edges=bandwidth_edges,
                 format=fmt,
                 watermark=_watermark_config,
+                width_px=req_width,
+                height_px=req_height,
             )
 
         elif plot_type == "smith_chart":
@@ -534,6 +538,8 @@ def plot_impedance(**kwargs) -> dict:
                 reference_impedance=ref_z,
                 format=fmt,
                 watermark=_watermark_config,
+                width_px=req_width,
+                height_px=req_height,
             )
 
         elif plot_type == "z_vs_freq":
@@ -543,6 +549,8 @@ def plot_impedance(**kwargs) -> dict:
                 reactances=reactances,
                 format=fmt,
                 watermark=_watermark_config,
+                width_px=req_width,
+                height_px=req_height,
             )
 
         else:
@@ -770,6 +778,8 @@ def _render_2d_pattern(validated_input, pattern_data, plot_type: str) -> dict:
     """
     plane = validated_input.plane
     fmt = validated_input.format
+    req_width = validated_input.width
+    req_height = validated_input.height
 
     try:
         # Extract primary plane data
@@ -806,6 +816,8 @@ def _render_2d_pattern(validated_input, pattern_data, plot_type: str) -> dict:
                 second_trace=second_trace,
                 format=fmt,
                 watermark=_watermark_config,
+                width_px=req_width,
+                height_px=req_height,
             )
         else:
             # rectangular
@@ -816,6 +828,8 @@ def _render_2d_pattern(validated_input, pattern_data, plot_type: str) -> dict:
                 second_trace=second_trace,
                 format=fmt,
                 watermark=_watermark_config,
+                width_px=req_width,
+                height_px=req_height,
             )
     except Exception as e:
         return error_response(

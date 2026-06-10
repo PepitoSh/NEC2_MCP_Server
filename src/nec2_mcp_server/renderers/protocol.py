@@ -63,6 +63,8 @@ class PlotRenderer(Protocol):
         bandwidth_edges: Optional[tuple[float, float]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render an SWR vs frequency plot.
 
@@ -74,6 +76,8 @@ class PlotRenderer(Protocol):
                 2:1 SWR bandwidth markers. None if bandwidth not available.
             format: Output format — "svg" or "png".
             watermark: Optional watermark configuration.
+            width_px: Image width in pixels (100–2000). None uses default.
+            height_px: Image height in pixels (100–2000). None uses default.
 
         Returns:
             PlotResult2D with the rendered image.
@@ -88,6 +92,8 @@ class PlotRenderer(Protocol):
         reference_impedance: float,
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render a Smith chart with impedance locus.
 
@@ -98,6 +104,8 @@ class PlotRenderer(Protocol):
             reference_impedance: Reference impedance for normalization.
             format: Output format — "svg" or "png".
             watermark: Optional watermark configuration.
+            width_px: Image width in pixels (100–2000). None uses default.
+            height_px: Image height in pixels (100–2000). None uses default.
 
         Returns:
             PlotResult2D with the rendered image.
@@ -111,6 +119,8 @@ class PlotRenderer(Protocol):
         reactances: list[float],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render an impedance (R and X) vs frequency plot.
 
@@ -120,6 +130,8 @@ class PlotRenderer(Protocol):
             reactances: Reactance values in ohms.
             format: Output format — "svg" or "png".
             watermark: Optional watermark configuration.
+            width_px: Image width in pixels (100–2000). None uses default.
+            height_px: Image height in pixels (100–2000). None uses default.
 
         Returns:
             PlotResult2D with the rendered image.
@@ -134,6 +146,8 @@ class PlotRenderer(Protocol):
         second_trace: Optional[tuple[list[float], list[float], str]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render a polar radiation pattern plot.
 
@@ -145,6 +159,8 @@ class PlotRenderer(Protocol):
                 Used when plane="both" to overlay both planes.
             format: Output format — "svg" or "png".
             watermark: Optional watermark configuration.
+            width_px: Image width in pixels (100–2000). None uses default.
+            height_px: Image height in pixels (100–2000). None uses default.
 
         Returns:
             PlotResult2D with the rendered image.
@@ -159,6 +175,8 @@ class PlotRenderer(Protocol):
         second_trace: Optional[tuple[list[float], list[float], str]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render a rectangular (Cartesian) radiation pattern plot.
 
@@ -170,6 +188,8 @@ class PlotRenderer(Protocol):
                 Used when plane="both" to overlay both planes.
             format: Output format — "svg" or "png".
             watermark: Optional watermark configuration.
+            width_px: Image width in pixels (100–2000). None uses default.
+            height_px: Image height in pixels (100–2000). None uses default.
 
         Returns:
             PlotResult2D with the rendered image.

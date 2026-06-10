@@ -122,6 +122,8 @@ class _MatplotlibRenderer:
         bandwidth_edges: Optional[tuple[float, float]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render an SWR vs frequency plot.
 
@@ -132,8 +134,11 @@ class _MatplotlibRenderer:
 
         Requirements: 2.5, 2.6, 5.4, 8.1
         """
+        fig_w = (width_px / _DEFAULT_DPI) if width_px else _DEFAULT_WIDTH_INCHES
+        fig_h = (height_px / _DEFAULT_DPI) if height_px else _DEFAULT_HEIGHT_INCHES
+
         fig, ax = plt.subplots(
-            figsize=(_DEFAULT_WIDTH_INCHES, _DEFAULT_HEIGHT_INCHES),
+            figsize=(fig_w, fig_h),
             dpi=_DEFAULT_DPI,
         )
 
@@ -230,6 +235,8 @@ class _MatplotlibRenderer:
         reference_impedance: float,
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render a Smith chart with impedance locus.
 
@@ -244,8 +251,13 @@ class _MatplotlibRenderer:
         """
         import numpy as np
 
-        # Smith chart uses a square figure: 800x800 px at 100 dpi = 8x8 inches
-        _smith_size_inches = 8.0
+        # Smith chart uses a square figure. If custom dimensions given, use
+        # the smaller dimension to keep it square. Otherwise default 800x800.
+        if width_px or height_px:
+            size_px = min(width_px or 800, height_px or 800)
+            _smith_size_inches = size_px / _DEFAULT_DPI
+        else:
+            _smith_size_inches = 8.0
 
         fig, ax = plt.subplots(
             figsize=(_smith_size_inches, _smith_size_inches),
@@ -385,6 +397,8 @@ class _MatplotlibRenderer:
         reactances: list[float],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render an impedance (R and X) vs frequency plot.
 
@@ -396,8 +410,11 @@ class _MatplotlibRenderer:
 
         Requirements: 2.8, 5.4, 8.1
         """
+        fig_w = (width_px / _DEFAULT_DPI) if width_px else _DEFAULT_WIDTH_INCHES
+        fig_h = (height_px / _DEFAULT_DPI) if height_px else _DEFAULT_HEIGHT_INCHES
+
         fig, ax = plt.subplots(
-            figsize=(_DEFAULT_WIDTH_INCHES, _DEFAULT_HEIGHT_INCHES),
+            figsize=(fig_w, fig_h),
             dpi=_DEFAULT_DPI,
         )
 
@@ -471,6 +488,8 @@ class _MatplotlibRenderer:
         second_trace: Optional[tuple[list[float], list[float], str]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render a polar radiation pattern plot.
 
@@ -484,8 +503,13 @@ class _MatplotlibRenderer:
         """
         import numpy as np
 
-        # Polar plots use a square figure (800x800 px at 100 DPI = 8x8 inches)
-        _POLAR_SIZE_INCHES = 8.0
+        # Polar plots use a square figure. If custom dimensions given, use
+        # the smaller dimension to keep it square. Otherwise default 800x800.
+        if width_px or height_px:
+            size_px = min(width_px or 800, height_px or 800)
+            _POLAR_SIZE_INCHES = size_px / _DEFAULT_DPI
+        else:
+            _POLAR_SIZE_INCHES = 8.0
 
         fig, ax = plt.subplots(
             subplot_kw={"projection": "polar"},
@@ -601,6 +625,8 @@ class _MatplotlibRenderer:
         second_trace: Optional[tuple[list[float], list[float], str]],
         format: str,
         watermark: Optional[WatermarkConfig] = None,
+        width_px: Optional[int] = None,
+        height_px: Optional[int] = None,
     ) -> PlotResult2D:
         """Render a rectangular (Cartesian) radiation pattern plot.
 
@@ -610,8 +636,11 @@ class _MatplotlibRenderer:
 
         Requirements: 3.6, 3.7, 5.4, 8.1
         """
+        fig_w = (width_px / _DEFAULT_DPI) if width_px else _DEFAULT_WIDTH_INCHES
+        fig_h = (height_px / _DEFAULT_DPI) if height_px else _DEFAULT_HEIGHT_INCHES
+
         fig, ax = plt.subplots(
-            figsize=(_DEFAULT_WIDTH_INCHES, _DEFAULT_HEIGHT_INCHES),
+            figsize=(fig_w, fig_h),
             dpi=_DEFAULT_DPI,
         )
 

@@ -349,6 +349,8 @@ def plot_impedance(
     plot_type: str,
     format: str = "svg",
     reference_impedance: float = 50.0,
+    width: int = 800,
+    height: int = 600,
 ) -> dict:
     """Generate an impedance-related plot from simulation results.
 
@@ -361,6 +363,8 @@ def plot_impedance(
         format: Output image format - "svg" (default) or "png".
         reference_impedance: Reference impedance in ohms for SWR calculation
                              and Smith chart normalization. Default 50.0. Must be positive.
+        width: Image width in pixels (100–2000). Default 800.
+        height: Image height in pixels (100–2000). Default 600.
 
     Returns:
         Response envelope with base64-encoded image data, MIME type, and
@@ -368,6 +372,8 @@ def plot_impedance(
     """
     kwargs: dict = {"plot_type": plot_type, "format": format}
     kwargs["reference_impedance"] = reference_impedance
+    kwargs["width"] = width
+    kwargs["height"] = height
     return tools.plot_impedance(**kwargs)
 
 
@@ -377,6 +383,8 @@ def plot_radiation_pattern(
     frequency_mhz: Optional[float] = None,
     plane: str = "both",
     format: str = "svg",
+    width: int = 800,
+    height: int = 600,
 ) -> dict:
     """Generate a radiation pattern plot from simulation results.
 
@@ -393,6 +401,10 @@ def plot_radiation_pattern(
                or "both" (default "both"). Ignored for 3d_surface.
         format: Output image format for 2D plots - "svg" (default) or "png".
                 Ignored for 3d_surface (always returns HTML).
+        width: Image width in pixels (100–2000). Default 800.
+                Ignored for 3d_surface.
+        height: Image height in pixels (100–2000). Default 600.
+                 Ignored for 3d_surface.
 
     Returns:
         Response envelope with base64-encoded image (2D) or HTML content (3D)
@@ -403,6 +415,8 @@ def plot_radiation_pattern(
         kwargs["frequency_mhz"] = frequency_mhz
     kwargs["plane"] = plane
     kwargs["format"] = format
+    kwargs["width"] = width
+    kwargs["height"] = height
     return tools.plot_radiation_pattern(**kwargs)
 
 
