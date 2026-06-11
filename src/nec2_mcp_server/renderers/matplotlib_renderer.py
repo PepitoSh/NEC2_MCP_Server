@@ -127,13 +127,21 @@ class _MatplotlibRenderer:
     ) -> PlotResult2D:
         """Render an SWR vs frequency plot.
 
-        Produces a linear Y-axis (SWR starting at 1.0) and linear X-axis
-        (frequency in MHz). Includes a red dashed line at SWR=2.0, a marker
-        at the minimum SWR point, and optional vertical dashed lines at
-        bandwidth edges.
+        Produces a logarithmic Y-axis (SWR starting at 1.0) and linear X-axis
+        (frequency in MHz). Includes a red dashed line at SWR=2.0.
+
+        If the minimum SWR falls within the sweep (not at the first or last
+        frequency point), a marker is drawn and an explicit frequency label
+        is added to the X-axis. If the minimum SWR is at an edge, an
+        annotation indicates the optimal SWR is outside the simulated range.
+
+        Optional vertical dashed lines mark 2:1 bandwidth edges.
+        Legend is always placed at the top of the chart.
 
         Requirements: 2.5, 2.6, 5.4, 8.1
         """
+        import matplotlib.ticker as ticker
+
         fig_w = (width_px / _DEFAULT_DPI) if width_px else _DEFAULT_WIDTH_INCHES
         fig_h = (height_px / _DEFAULT_DPI) if height_px else _DEFAULT_HEIGHT_INCHES
 
@@ -151,7 +159,7 @@ class _MatplotlibRenderer:
                 y=2.0, color="red", linestyle="--", linewidth=1.0, label="SWR = 2:1"
             )
 
-            # Marker at minimum SWR point
+            # Locate the minimum SWR index
             min_swr_idx = None
             for i, freq in enumerate(frequencies_mhz):
                 if abs(freq - min_swr_freq) < 1e-9:
@@ -164,13 +172,31 @@ class _MatplotlibRenderer:
                     key=lambda i: abs(frequencies_mhz[i] - min_swr_freq),
                 )
             min_swr_value = swr_values[min_swr_idx]
-            ax.plot(
-                min_swr_freq,
-                min_swr_value,
-                "rv",
-                markersize=10,
-                label=f"Min SWR = {min_swr_value:.2f} @ {min_swr_freq:.3f} MHz",
-            )
+
+            # Determine if the minimum SWR is at the edge of the frequency range
+            is_at_edge = (min_swr_idx == 0) or (min_swr_idx == len(frequencies_mhz) - 1)
+
+            if is_at_edge:
+                # Optimal SWR is outside the simulated range — annotate instead
+                ax.annotate(
+                    "Optimal SWR outside\nsimulated range",
+                    xy=(0.5, 0.85),
+                    xycoords="axes fraction",
+                    fontsize=9,
+                    ha="center",
+                    color="darkred",
+                    fontstyle="italic",
+                    bbox=dict(boxstyle="round,pad=0.3", facecolor="lightyellow", alpha=0.8),
+                )
+            else:
+                # Mark the minimum SWR point
+                ax.plot(
+                    min_swr_freq,
+                    min_swr_value,
+                    "rv",
+                    markersize=10,
+                    label=f"Min SWR = {min_swr_value:.2f} @ {min_swr_freq:.3f} MHz",
+                )
 
             # Bandwidth edges as vertical dashed lines
             if bandwidth_edges is not None:
@@ -190,14 +216,53 @@ class _MatplotlibRenderer:
                     label=f"2:1 BW edge ({high_freq:.3f} MHz)",
                 )
 
-            # Configure axes
+            # Configure axes — logarithmic vertical scale
             ax.set_xlabel("Frequency (MHz)")
             ax.set_ylabel("SWR")
             ax.set_title("SWR vs Frequency")
+            ax.set_yscale("log")
             ax.set_ylim(bottom=1.0)
             ax.set_xlim(left=min(frequencies_mhz), right=max(frequencies_mhz))
-            ax.grid(True, alpha=0.3)
-            ax.legend(loc="best", fontsize=8)
+            ax.grid(True, alpha=0.3, which="both")
+
+            # Format y-axis ticks as clean decimal numbers on log scale
+            ax.yaxis.set_major_formatter(ticker.ScalarFormatter())
+            ax.yaxis.get_major_formatter().set_scientific(False)
+            ax.yaxis.set_minor_formatter(ticker.NullFormatter())
+
+            # Add explicit frequency label on X-axis at min SWR (if not at edge)
+            if not is_at_edge:
+                # Get current auto-generated ticks
+                fig.canvas.draw()  # Force tick generation
+                current_ticks = list(ax.get_xticks())
+
+                # Remove any existing tick that's too close to the min SWR freq
+                # "Too close" = within 3% of the total axis range
+                freq_range = max(frequencies_mhz) - min(frequencies_mhz)
+                proximity_threshold = freq_range * 0.03
+                filtered_ticks = [
+                    t for t in current_ticks
+                    if abs(t - min_swr_freq) > proximity_threshold
+                ]
+
+                # Add the min SWR frequency tick
+                filtered_ticks.append(min_swr_freq)
+                filtered_ticks.sort()
+
+                ax.set_xticks(filtered_ticks)
+                # Format labels: use 3 decimal places for the min SWR freq,
+                # auto format for the rest
+                labels = []
+                for t in filtered_ticks:
+                    if abs(t - min_swr_freq) < 1e-9:
+                        labels.append(f"{t:.3f}")
+                    else:
+                        # Use clean formatting (no trailing zeros)
+                        labels.append(f"{t:g}")
+                ax.set_xticklabels(labels)
+
+            # Legend always at the top of the chart
+            ax.legend(loc="upper center", fontsize=8, ncol=3, framealpha=0.9)
 
             fig.tight_layout()
 
