@@ -7,6 +7,9 @@ from nec2_mcp_server.results import (
     OptimizationResult,
 )
 
+# All tests in this module require PyNEC (the native NEC2 solver)
+pytestmark = pytest.mark.pynec
+
 
 # --- Fixtures ---
 @pytest.fixture
@@ -155,6 +158,7 @@ class TestGetImpedance:
 
 
 # --- plot_impedance ---
+@pytest.mark.rendering
 class TestPlotImpedance:
     def test_swr_vs_freq_svg(self, dipole_wire, dipole_source):
         s = Simulator()
@@ -180,6 +184,7 @@ class TestPlotImpedance:
 
 
 # --- plot_geometry ---
+@pytest.mark.rendering
 class TestPlotGeometry:
     def test_returns_html(self, sim):
         html = sim.plot_geometry()
@@ -193,6 +198,7 @@ class TestPlotGeometry:
 
 
 # --- plot_radiation_pattern ---
+@pytest.mark.rendering
 class TestPlotRadiationPattern:
     def test_polar_returns_bytes(self, sim_with_results):
         sim_with_results.get_radiation_pattern()
@@ -247,6 +253,7 @@ class TestSaveLoad:
 
 
 # --- optimize ---
+@pytest.mark.slow
 class TestOptimize:
     @pytest.mark.timeout(60)
     def test_min_swr_optimization(self, dipole_wire, dipole_source):
@@ -329,6 +336,7 @@ class TestGetBeamwidth:
 
 
 # --- plot_radiation_pattern validation ---
+@pytest.mark.rendering
 class TestPlotRadiationPatternValidation:
     def test_invalid_plot_type_raises_validation_error(self, sim_with_results):
         sim_with_results.get_radiation_pattern()
@@ -367,6 +375,7 @@ class TestPlotRadiationPatternValidation:
 
 
 # --- plot_impedance validation ---
+@pytest.mark.rendering
 class TestPlotImpedanceValidation:
     @pytest.fixture
     def sim_multi_freq(self, dipole_wire, dipole_source):
@@ -400,6 +409,7 @@ class TestPlotImpedanceValidation:
             sim_multi_freq.plot_impedance("swr_vs_freq", height=3000)
 
 # --- Regression: incomplete 3D radiation grid ---
+@pytest.mark.rendering
 class TestPlotRadiationPattern3DIncompleteGrid:
     """Regression test: 3D surface plotting must reject incomplete grids."""
 
@@ -445,6 +455,7 @@ class TestPlotRadiationPattern3DIncompleteGrid:
 
 
 # --- Regression: plot_geometry renderer exception wrapping ---
+@pytest.mark.rendering
 class TestPlotGeometryRendererWrapping:
     """Test that plot_geometry wraps unexpected renderer errors in SimulationError."""
 

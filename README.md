@@ -150,6 +150,46 @@ result = get_impedance(reference_impedance=50.0)
 # Returns: impedance at each frequency, min SWR, 2:1 bandwidth
 ```
 
+## Python Library API
+
+The server also exposes a direct Python API via the `Simulator` class, for embedding NEC2 simulation in Python applications without MCP transport:
+
+```python
+from nec2_mcp_server import Simulator, ValidationError, ModelError, SimulationError
+
+sim = Simulator()
+
+# Create a half-wave dipole
+sim.create_model(
+    wires=[{"x1": 0, "y1": 0, "z1": -0.5, "x2": 0, "y2": 0, "z2": 0.5,
+            "segments": 11, "radius": 0.001}],
+    sources=[{"wire_index": 0, "segment_index": 6}],
+)
+
+# Run simulation
+result = sim.run_simulation(frequency_mhz=300.0)
+print(f"Impedance: {result.impedance[0].resistance_ohms:.1f} + "
+      f"j{result.impedance[0].reactance_ohms:.1f} Ω")
+
+# Get SWR with custom reference
+impedance = sim.get_impedance(reference_impedance=50.0)
+print(f"SWR: {impedance.min_swr:.2f}")
+
+# Generate plots (returns bytes for 2D, str for 3D HTML)
+sim.run_simulation(sweep={"start_mhz": 280, "stop_mhz": 320, "step_mhz": 2})
+swr_plot = sim.plot_impedance("swr_vs_freq", format="png")
+
+# Save/load models
+nec_content = sim.save_model("nec")
+json_content = sim.save_model("native", metadata={"name": "My Dipole",
+                                                   "description": "Test",
+                                                   "tags": ["dipole"]})
+```
+
+Each `Simulator` instance owns isolated state — multiple instances can coexist without interference. The exception hierarchy (`ValidationError`, `ModelError`, `SimulationError`) inherits from `NEC2Error`.
+
+The package includes a `py.typed` marker for PEP 561 type checking support.
+
 ## Project Structure
 
 ```
@@ -171,7 +211,7 @@ src/nec2_mcp_server/
     ├── __init__.py              # PlotRenderer protocol, factory, registry
     ├── protocol.py              # PlotRenderer protocol definition
     ├── matplotlib_renderer.py   # 2D plots: SWR, Smith chart, Z vs freq, polar, rectangular
-    ├── plotly_renderer.py       # 3D surface radiation pattern (self-contained HTML)
+    ├── plotly_renderer.py       # 3D plots: radiation pattern surface + geometry visualization
     └── watermark.py             # WatermarkConfig model and application logic
 ```
 

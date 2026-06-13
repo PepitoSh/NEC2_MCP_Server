@@ -320,20 +320,44 @@ class _PlotlyRenderer:
         # --- Build figure ---
         fig = go.Figure(data=traces)
 
-        # Compute camera distance to show the entire model at first sight.
-        # Use the bounding box diagonal to set the eye distance proportionally.
+        # Compute camera position to frame the entire model on first load.
+        # With aspectmode="data", Plotly preserves the true geometric
+        # proportions. The camera eye coordinates are in a normalized
+        # coordinate system where the data center is (0,0,0) and the scene
+        # is scaled so the longest data axis spans roughly 1 unit. The
+        # default eye (1.25, 1.25, 1.25) assumes roughly cubic data.
+        #
+        # For elongated antennas (dipoles, yagis) the scene is very stretched
+        # along one axis, so we need the camera further out along ALL axes
+        # to keep the full model in view without manual zoom-out.
         all_x = [w["x1"] for w in wires] + [w["x2"] for w in wires]
         all_y = [w["y1"] for w in wires] + [w["y2"] for w in wires]
         all_z = [w["z1"] for w in wires] + [w["z2"] for w in wires]
         dx = max(all_x) - min(all_x) if all_x else 1.0
         dy = max(all_y) - min(all_y) if all_y else 1.0
         dz = max(all_z) - min(all_z) if all_z else 1.0
-        # Diagonal of bounding box (minimum 1.0 to avoid degenerate case)
-        diag = max((dx**2 + dy**2 + dz**2) ** 0.5, 1.0)
-        # Scale eye distance: 1.8x diagonal gives a comfortable full-model view
-        eye_dist = 1.8 * diag / max(dx, dy, dz, 1.0)
-        # Clamp to reasonable range
-        eye_dist = max(eye_dist, 1.8)
+        max_extent = max(dx, dy, dz, 1e-9)
+        diag = (dx**2 + dy**2 + dz**2) ** 0.5
+
+        # The aspect ratio tells us how elongated the bounding box is.
+        # 1.0 = cube, sqrt(2) ≈ 1.41 for a square plate, sqrt(3) ≈ 1.73
+        # for a pure line in 3D diagonal.
+        aspect_ratio = diag / max_extent if max_extent > 0 else 1.0
+
+        # Compute per-axis camera distance. Each axis needs the eye far
+        # enough away that the full extent along that axis is visible.
+        # We normalize each extent by max_extent (which maps to ~1 in
+        # Plotly's scene), then ensure a minimum standoff.
+        norm_x = dx / max_extent if max_extent > 0 else 1.0
+        norm_y = dy / max_extent if max_extent > 0 else 1.0
+        norm_z = dz / max_extent if max_extent > 0 else 1.0
+
+        # Base distance of 1.8 per normalized unit, plus a flat standoff
+        # of 1.0 to ensure thin dimensions don't collapse the view.
+        # This ensures even a pure line antenna is fully visible.
+        eye_x = 1.8 * max(norm_x, 0.3) + 1.0
+        eye_y = 1.8 * max(norm_y, 0.3) + 1.0
+        eye_z = (1.8 * max(norm_z, 0.3) + 1.0) * 0.7  # Lower elevation
 
         fig.update_layout(
             title="Antenna Geometry",
@@ -343,7 +367,7 @@ class _PlotlyRenderer:
                 zaxis=dict(title="Z (m)"),
                 aspectmode="data",
                 camera=dict(
-                    eye=dict(x=eye_dist, y=eye_dist, z=eye_dist * 0.7),
+                    eye=dict(x=eye_x, y=eye_y, z=eye_z),
                 ),
             ),
             margin=dict(l=0, r=0, t=40, b=0),

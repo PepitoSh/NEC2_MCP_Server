@@ -38,11 +38,13 @@ Error:
 
 ## Visualization Features
 
-- Wire elements displayed as 3D line segments.
-- Feed point locations marked with distinct markers.
-- Ground plane shown at z=0 for "perfect" or "real" ground types.
+- Wire elements displayed as 3D line segments (blue, labeled by index).
+- Feed point locations marked with red circle markers.
+- Ground plane shown at z=0 as a semi-transparent surface for "perfect" or "real" ground types (extends 20% beyond wire bounding box).
 - Interactive rotation, zoom, and pan via Plotly.js.
-- Self-contained HTML — no external CDN dependencies.
+- Camera auto-frames the entire model based on bounding box diagonal.
+- Axes labeled in meters with `aspectmode="data"` for true proportions.
+- Self-contained HTML — Plotly.js is embedded inline (no external CDN dependencies).
 
 ## Example Call
 

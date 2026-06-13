@@ -31,13 +31,13 @@ def _apply_watermark(fig: plt.Figure, watermark: Optional[WatermarkConfig]) -> N
 
     # Determine position coordinates (normalized figure coordinates)
     position_map = {
-        "bottom_right": (0.95, 0.05),
-        "bottom_left": (0.05, 0.05),
-        "top_right": (0.95, 0.95),
-        "top_left": (0.05, 0.95),
+        "bottom_right": (0.98, 0.02),
+        "bottom_left": (0.02, 0.02),
+        "top_right": (0.98, 0.98),
+        "top_left": (0.02, 0.98),
         "center": (0.5, 0.5),
     }
-    x, y = position_map.get(watermark.position, (0.95, 0.05))
+    x, y = position_map.get(watermark.position, (0.98, 0.02))
 
     # Determine horizontal alignment based on position
     if "right" in watermark.position:
@@ -151,8 +151,9 @@ class _MatplotlibRenderer:
         )
 
         try:
-            # Plot SWR trace
-            ax.plot(frequencies_mhz, swr_values, "b-", linewidth=1.5, label="SWR")
+            # Plot SWR trace — clip_on=False so the line reaches plot edges
+            ax.plot(frequencies_mhz, swr_values, "b-", linewidth=1.5, label="SWR",
+                    clip_on=False)
 
             # Red dashed horizontal line at SWR = 2.0
             ax.axhline(
@@ -222,12 +223,21 @@ class _MatplotlibRenderer:
             ax.set_title("SWR vs Frequency")
             ax.set_yscale("log")
             ax.set_ylim(bottom=1.0)
+            # Set X limits exactly to data boundaries so the curve touches edges
+            freq_range = max(frequencies_mhz) - min(frequencies_mhz)
             ax.set_xlim(left=min(frequencies_mhz), right=max(frequencies_mhz))
             ax.grid(True, alpha=0.3, which="both")
 
-            # Format y-axis ticks as clean decimal numbers on log scale
-            ax.yaxis.set_major_formatter(ticker.ScalarFormatter())
-            ax.yaxis.get_major_formatter().set_scientific(False)
+            # Format y-axis ticks: explicit ticks at sensible SWR values
+            max_swr = max(swr_values)
+            # Build candidate ticks from common SWR milestones
+            candidate_ticks = [1.0, 1.2, 1.5, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0,
+                               15.0, 20.0, 30.0, 50.0, 100.0]
+            y_ticks = [t for t in candidate_ticks if t <= max_swr * 1.2]
+            if len(y_ticks) < 3:
+                y_ticks = candidate_ticks[:4]
+            ax.yaxis.set_major_locator(ticker.FixedLocator(y_ticks))
+            ax.yaxis.set_major_formatter(ticker.FormatStrFormatter("%g"))
             ax.yaxis.set_minor_formatter(ticker.NullFormatter())
 
             # Add explicit frequency label on X-axis at min SWR (if not at edge)
@@ -237,13 +247,17 @@ class _MatplotlibRenderer:
                 current_ticks = list(ax.get_xticks())
 
                 # Remove any existing tick that's too close to the min SWR freq
-                # "Too close" = within 3% of the total axis range
-                freq_range = max(frequencies_mhz) - min(frequencies_mhz)
-                proximity_threshold = freq_range * 0.03
+                # "Too close" = within 8% of the total axis range to avoid overlap
+                proximity_threshold = freq_range * 0.08
                 filtered_ticks = [
                     t for t in current_ticks
                     if abs(t - min_swr_freq) > proximity_threshold
                 ]
+
+                # Only keep ticks within the axis range
+                x_lo = min(frequencies_mhz)
+                x_hi = max(frequencies_mhz)
+                filtered_ticks = [t for t in filtered_ticks if x_lo <= t <= x_hi]
 
                 # Add the min SWR frequency tick
                 filtered_ticks.append(min_swr_freq)
@@ -261,8 +275,14 @@ class _MatplotlibRenderer:
                         labels.append(f"{t:g}")
                 ax.set_xticklabels(labels)
 
-            # Legend always at the top of the chart
-            ax.legend(loc="upper center", fontsize=8, ncol=3, framealpha=0.9)
+            # Legend: vertical stack (one column) placed below the title
+            ax.legend(
+                loc="upper right",
+                fontsize=8,
+                ncol=1,
+                framealpha=0.9,
+                borderaxespad=0.8,
+            )
 
             fig.tight_layout()
 

@@ -548,6 +548,11 @@ def _interpolate_swr_crossing(
 def get_impedance(input: GetImpedanceInput, state: ServerState) -> dict:
     """Calculate impedance, SWR, min-SWR frequency, and 2:1 bandwidth.
 
+    When the minimum SWR occurs at a sweep edge (suggesting resonance is
+    outside the sweep range), performs a quick successive-approximation
+    search to locate the nearest resonant frequency and includes it in
+    the response as ``estimated_resonance``.
+
     Args:
         input: Validated impedance request parameters.
         state: Server state containing simulation results.
@@ -598,7 +603,198 @@ def get_impedance(input: GetImpedanceInput, state: ServerState) -> dict:
     if bandwidth is not None:
         response_data["bandwidth_2to1_swr"] = bandwidth
 
+    # If min SWR is at a sweep edge, approximate the nearest resonance
+    if len(impedance_entries) >= 2 and PYNEC_AVAILABLE and state.has_model():
+        resonance = _approximate_resonance_if_needed(
+            impedance_entries, state, z0
+        )
+        if resonance is not None:
+            response_data["estimated_resonance"] = resonance
+
     return success_response(response_data)
+
+
+def _approximate_resonance_if_needed(
+    impedance_entries: List[dict],
+    state: ServerState,
+    z0: float,
+) -> Optional[dict]:
+    """Approximate nearest resonance when min SWR is at a sweep edge.
+
+    Uses bisection on reactance zero-crossing. First expands outward from
+    the edge to bracket a sign change in reactance, then bisects to find
+    the crossing within a tolerance of ~1 kHz.
+
+    Only triggers when min SWR occurs at the first or last frequency in
+    the sweep (indicating resonance lies outside the measured range).
+
+    Does not modify state.simulation_results — operates on the existing
+    PyNEC context with additional fr_card/rp_card calls.
+
+    Args:
+        impedance_entries: Sorted list of impedance dicts from the sweep.
+        state: Server state with active PyNEC context.
+        z0: Reference impedance for SWR calculation.
+
+    Returns:
+        Dict with estimated resonance data, or None if not needed/possible.
+    """
+    # Determine if min SWR is at an edge
+    first = impedance_entries[0]
+    last = impedance_entries[-1]
+
+    # Find which entry has the minimum SWR
+    min_entry = min(impedance_entries, key=lambda e: e["swr"])
+    min_freq = min_entry["frequency_mhz"]
+
+    at_lower_edge = abs(min_freq - first["frequency_mhz"]) < 1e-6
+    at_upper_edge = abs(min_freq - last["frequency_mhz"]) < 1e-6
+
+    if not at_lower_edge and not at_upper_edge:
+        return None  # Resonance is within the sweep, no approximation needed
+
+    # Determine search direction and starting reactance
+    if at_lower_edge:
+        edge_freq = first["frequency_mhz"]
+        edge_reactance = first["reactance_ohms"]
+        # Search lower in frequency
+        direction = -1.0
+    else:
+        edge_freq = last["frequency_mhz"]
+        edge_reactance = last["reactance_ohms"]
+        # Search higher in frequency
+        direction = 1.0
+
+    # Phase 1: Bracket — expand outward until reactance changes sign
+    # Start with a step size proportional to the sweep width
+    sweep_width = last["frequency_mhz"] - first["frequency_mhz"]
+    if sweep_width < 0.001:
+        sweep_width = edge_freq * 0.1  # Fallback for single-point or tiny sweeps
+
+    step = sweep_width * 0.5
+    bracket_a_freq = edge_freq
+    bracket_a_x = edge_reactance
+    bracket_b_freq: Optional[float] = None
+    bracket_b_x: Optional[float] = None
+
+    max_expansions = 10
+    for _ in range(max_expansions):
+        probe_freq = bracket_a_freq + direction * step
+        # Enforce physical limits
+        if probe_freq < 0.01 or probe_freq > 60000.0:
+            break
+
+        probe_r, probe_x = _simulate_single_frequency(state, probe_freq)
+        if probe_r is None:
+            break  # Simulation failed
+
+        # Check for sign change in reactance
+        if bracket_a_x * probe_x <= 0:
+            # Bracketed! Sign change between bracket_a and probe
+            bracket_b_freq = probe_freq
+            bracket_b_x = probe_x
+            break
+        else:
+            # No sign change yet — move further out
+            bracket_a_freq = probe_freq
+            bracket_a_x = probe_x
+            step *= 2.0  # Double the step for exponential expansion
+
+    if bracket_b_freq is None:
+        return None  # Could not bracket a resonance
+
+    # Ensure bracket_a < bracket_b in frequency for bisection
+    if bracket_a_freq > bracket_b_freq:
+        bracket_a_freq, bracket_b_freq = bracket_b_freq, bracket_a_freq
+        bracket_a_x, bracket_b_x = bracket_b_x, bracket_a_x
+
+    # Phase 2: Bisect to find reactance zero-crossing
+    tolerance_mhz = 0.001  # 1 kHz precision
+    max_bisections = 15
+    iterations_used = 0
+
+    lo_freq, lo_x = bracket_a_freq, bracket_a_x
+    hi_freq, hi_x = bracket_b_freq, bracket_b_x
+
+    for _ in range(max_bisections):
+        if (hi_freq - lo_freq) < tolerance_mhz:
+            break
+
+        mid_freq = (lo_freq + hi_freq) / 2.0
+        mid_r, mid_x = _simulate_single_frequency(state, mid_freq)
+        iterations_used += 1
+
+        if mid_r is None:
+            break  # Simulation failed
+
+        if lo_x * mid_x <= 0:
+            # Zero crossing is in [lo, mid]
+            hi_freq = mid_freq
+            hi_x = mid_x
+        else:
+            # Zero crossing is in [mid, hi]
+            lo_freq = mid_freq
+            lo_x = mid_x
+
+    # The resonant frequency is the midpoint of the final interval
+    resonant_freq = (lo_freq + hi_freq) / 2.0
+
+    # Get final impedance at the resonant frequency
+    res_r, res_x = _simulate_single_frequency(state, resonant_freq)
+    iterations_used += 1
+
+    if res_r is None:
+        # Use last known good midpoint
+        res_r = 0.0
+        res_x = 0.0
+
+    swr_at_resonance = _calculate_swr(res_r, res_x, z0)
+
+    return {
+        "frequency_mhz": round(resonant_freq, 4),
+        "resistance_ohms": round(res_r, 2),
+        "reactance_ohms": round(res_x, 2),
+        "swr": round(swr_at_resonance, 3),
+        "iterations": iterations_used,
+        "search_direction": "below" if direction < 0 else "above",
+    }
+
+
+def _simulate_single_frequency(
+    state: ServerState, frequency_mhz: float
+) -> tuple[Optional[float], Optional[float]]:
+    """Run a single-frequency simulation on the existing context.
+
+    Adds an fr_card + rp_card pair and extracts impedance. Updates
+    state.rp_call_count but does NOT modify state.simulation_results.
+
+    Args:
+        state: Server state with active PyNEC context.
+        frequency_mhz: Frequency to simulate at.
+
+    Returns:
+        Tuple of (resistance, reactance) in ohms, or (None, None) on failure.
+    """
+    try:
+        context = state.context
+        context.fr_card(0, 1, frequency_mhz, 0)
+        context.rp_card(0, 1, 1, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+        result_idx = state.rp_call_count
+        state.rp_call_count += 1
+
+        ipt = context.get_input_parameters(result_idx)
+        z = ipt.get_impedance()
+        if hasattr(z, '__len__') and len(z) > 0:
+            r = z[0].real
+            x = z[0].imag
+        else:
+            r = complex(z).real
+            x = complex(z).imag
+
+        return (r, x)
+    except Exception:
+        return (None, None)
 
 
 def _compute_bandwidth(

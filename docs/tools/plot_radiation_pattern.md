@@ -23,7 +23,7 @@ Produces 2D polar or rectangular gain plots (SVG/PNG) or an interactive 3D surfa
 |------|--------|-------------|
 | `polar` | SVG/PNG (base64) | Polar plot with gain in dBi on radial axis. 40 dB dynamic range below peak. Square aspect. |
 | `rectangular` | SVG/PNG (base64) | Cartesian plot: angle (0–360°) on X-axis, gain (dBi) on Y-axis. |
-| `3d_surface` | HTML string | Interactive 3D surface with Plotly.js. Linear power gain as radius, color-coded by dBi. |
+| `3d_surface` | HTML string | Interactive 3D surface with Plotly.js embedded inline (no CDN). Linear power gain as radius, color-coded by dBi. |
 
 ### Dimension Behavior
 

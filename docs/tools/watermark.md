@@ -76,8 +76,22 @@ The server exits with code 1 and prints to stderr if:
 - `NEC2_WATERMARK_FONT_SIZE_PX` is not a positive integer
 - `NEC2_WATERMARK_IMAGE_BASE64` is not valid base64 or does not contain a PNG image
 
+## Rendering Details
+
+### 2D Plots (SVG/PNG via matplotlib)
+
+- **Text watermarks**: Rendered at the configured font size and opacity using matplotlib's `fig.text()`.
+- **Image watermarks**: Scaled to a maximum of 15% of the figure's **smallest dimension** (width or height), preserving aspect ratio. This ensures the watermark remains proportional on non-square plots.
+
+### 3D Plots (HTML via Plotly)
+
+- **Text watermarks**: Rendered as an HTML overlay `<span>`. Text content is HTML-escaped to prevent injection.
+- **Image watermarks**: Rendered as an `<img>` overlay sized to `max-width: 15vmin; max-height: 15vmin`, adapting to the viewport.
+- Both types use CSS absolute positioning within the Plotly container.
+
 ## Notes
 
 - The watermark does not appear in raw data responses or saved model files.
 - Setting only `NEC2_WATERMARK_OPACITY` or `NEC2_WATERMARK_POSITION` without a text/image source does not enable watermarking.
 - Image watermarks must be PNG format. Other formats are rejected at startup.
+- If the image cannot be decoded at render time (should not happen since validation occurs at startup), the renderer raises a `ValueError` rather than silently skipping.

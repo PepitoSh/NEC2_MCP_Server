@@ -20,9 +20,17 @@ Produces SWR vs frequency, Smith chart, or impedance (R and X) vs frequency plot
 
 | Type | Description |
 |------|-------------|
-| `swr_vs_freq` | SWR on Y-axis vs frequency on X-axis. Includes 2:1 reference line, min SWR marker, and bandwidth edges. |
+| `swr_vs_freq` | SWR on logarithmic Y-axis vs frequency on linear X-axis. Includes 2:1 reference line, min SWR marker (or edge annotation), and bandwidth edges. |
 | `smith_chart` | Impedance locus plotted on a Smith chart with constant-R and constant-X circles. Square aspect ratio. |
 | `z_vs_freq` | Resistance (R) and reactance (X) vs frequency as separate traces. Includes X=0 reference line. |
+
+### SWR Plot Details
+
+The `swr_vs_freq` chart uses a **logarithmic Y-axis** starting at 1.0, which gives better visual separation for low SWR values while still accommodating high mismatches.
+
+- If the minimum SWR falls within the sweep (not at the first or last frequency point), a triangle marker is drawn and an explicit frequency label is added to the X-axis.
+- If the minimum SWR is at a sweep edge, an annotation box indicates the optimal SWR is outside the simulated range (no marker is placed).
+- Y-axis ticks are placed at standard SWR milestones (1, 1.5, 2, 3, 5, 10, etc.).
 
 ### Dimension Behavior
 
@@ -85,3 +93,4 @@ Smith chart with 75Ω reference:
 - Does not run a new simulation — only reads existing impedance data.
 - SVG output uses `bbox_inches="tight"` which may slightly adjust final dimensions.
 - Image is returned as base64 — not written to disk.
+- Logarithmic Y-axis means SWR values very close to 1.0 compress near the bottom — use sufficient frequency resolution for smooth curves.

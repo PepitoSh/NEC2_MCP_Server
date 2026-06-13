@@ -57,7 +57,7 @@ Set environment variables before starting the server to add watermarks to all pl
 | `NEC2_WATERMARK_TEXT` | Text watermark (mutually exclusive with image) | — |
 | `NEC2_WATERMARK_IMAGE_BASE64` | Base64-encoded PNG image (mutually exclusive with text) | — |
 | `NEC2_WATERMARK_OPACITY` | Opacity (0.05–0.5) | 0.15 |
-| `NEC2_WATERMARK_POSITION` | Position enum (bottom_right, bottom_left, top_right, top_left) | bottom_right |
+| `NEC2_WATERMARK_POSITION` | Position enum (bottom_right, bottom_left, top_right, top_left, center) | bottom_right |
 | `NEC2_WATERMARK_FONT_SIZE_PX` | Font size for text watermarks | 10 |
 
 If neither `NEC2_WATERMARK_TEXT` nor `NEC2_WATERMARK_IMAGE_BASE64` is set, watermarking is disabled.
@@ -313,11 +313,15 @@ Generate impedance-related plots from simulation results.
 | `plot_type` | string | — | `"swr_vs_freq"`, `"smith_chart"`, or `"z_vs_freq"` |
 | `format` | string | "svg" | Output format: `"svg"` or `"png"` |
 | `reference_impedance` | float | 50.0 | Reference impedance (ohms, positive) |
+| `width` | int | 800 | Image width in pixels (100–2000) |
+| `height` | int | 600 | Image height in pixels (100–2000) |
 
 **Returns:**
 - `image_base64` — Base64-encoded SVG or PNG
 - `mime_type` — MIME type string
-- `width_px`, `height_px` — Dimensions (default 800×600)
+- `width_px`, `height_px` — Actual image dimensions
+
+**SWR plot uses a logarithmic Y-axis** starting at 1.0. Min SWR is annotated on the X-axis when within the sweep; an info box is shown when the optimum is outside the simulated range.
 
 **Prerequisite:** `run_simulation` (≥2 frequency points for meaningful plots).
 
@@ -335,6 +339,8 @@ Generate radiation pattern plots from simulation results.
 | `frequency_mhz` | float | — | Frequency to plot. Auto-selects when only one exists. |
 | `plane` | string | "both" | Cut plane for 2D: "E", "H", or "both". Ignored for 3D. |
 | `format` | string | "svg" | Output format for 2D: "svg" or "png". Ignored for 3D. |
+| `width` | int | 800 | Image width in pixels (100–2000). Ignored for 3D. |
+| `height` | int | 600 | Image height in pixels (100–2000). Ignored for 3D. |
 
 **Returns:**
 - 2D: `image_base64`, `mime_type`, `width_px`, `height_px`
@@ -356,7 +362,7 @@ Generate an interactive 3D visualization of the antenna wire structure.
 **Parameters:** None required. Operates on the current model state.
 
 **Returns:**
-- `content` — Self-contained HTML with embedded Plotly.js (rotatable/zoomable)
+- `html_content` — Self-contained HTML with Plotly.js embedded inline (no CDN dependency)
 - `content_type` — `"text/html"`
 
 **Visualization includes:**
@@ -364,6 +370,7 @@ Generate an interactive 3D visualization of the antenna wire structure.
 - Feed point markers at excitation source locations
 - Labeled X, Y, Z axes with tick marks in meters
 - Semi-transparent ground plane at z=0 (when ground type is "perfect" or "real")
+- Camera auto-frames the entire antenna based on bounding box diagonal
 
 **Prerequisite:** `create_antenna_model` must be called first. No simulation required.
 

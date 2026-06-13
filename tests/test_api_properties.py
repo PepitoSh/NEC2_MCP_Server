@@ -9,6 +9,9 @@ from hypothesis import strategies as st
 from nec2_mcp_server import Simulator, ValidationError, ModelError, SimulationError
 from nec2_mcp_server.results import ModelInfo, SimulationResult, ImpedancePoint
 
+# All tests in this module require PyNEC and use Hypothesis
+pytestmark = [pytest.mark.pynec, pytest.mark.property]
+
 
 # --- Custom strategies ---
 
