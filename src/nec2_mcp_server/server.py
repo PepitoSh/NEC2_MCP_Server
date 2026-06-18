@@ -154,6 +154,23 @@ logger.info("NEC2 MCP Server initialized — ready to accept stdio connections."
 
 
 @mcp.tool()
+def reset_model() -> dict:
+    """Reset the server to its initial empty state, freeing all resources.
+
+    Releases the native NEC2 engine context, clears all simulation results
+    and model metadata. After this call the server is in the same state as
+    immediately after startup — ready for a new create_antenna_model call.
+
+    Use this from a pool manager to reclaim memory between user sessions
+    without the cost of restarting the process.
+
+    Returns:
+        Response envelope with success confirmation.
+    """
+    return tools.reset_model()
+
+
+@mcp.tool()
 def create_antenna_model(
     wires: List[dict],
     sources: List[dict],

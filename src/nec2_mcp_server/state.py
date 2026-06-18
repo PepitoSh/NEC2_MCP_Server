@@ -99,3 +99,26 @@ class ServerState:
     def clear_results(self) -> None:
         """Clear simulation results without affecting the model."""
         self.simulation_results = None
+
+    def reset(self) -> None:
+        """Reset the server to its initial empty state, freeing all resources.
+
+        Releases the native PyNEC context, clears all simulation results,
+        metadata, and model input. After this call the state is identical to
+        a freshly constructed ServerState — ready for a new create_antenna_model
+        call without restarting the process.
+
+        The explicit del + gc.collect pattern mirrors replace_model and exists
+        for the same reason: prevent the C++ nec_context destructor from firing
+        at an unpredictable time during idle GC (which can segfault the process).
+        """
+        old_context = self.context
+        self.context = None
+        self.simulation_results = None
+        self.model_metadata = None
+        self.rp_call_count = 0
+        self.model_input = None
+        self.native_metadata = None
+        self.comments = None
+        del old_context
+        gc.collect()

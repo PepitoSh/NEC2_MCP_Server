@@ -99,6 +99,23 @@ def set_watermark_config(config: WatermarkConfig | None) -> None:
 # =============================================================================
 
 
+def reset_model() -> dict:
+    """Handle the reset_model tool call.
+
+    Resets the server to its initial empty state — no model, no results,
+    no metadata. Frees the native PyNEC context memory immediately via
+    explicit GC. After this call the server is ready for a new
+    create_antenna_model without process restart.
+
+    Returns:
+        A response dict with success envelope.
+    """
+    _state.reset()
+    return success_response({
+        "message": "Model reset. Server is ready for a new antenna model.",
+    })
+
+
 def create_antenna_model(**kwargs) -> dict:
     """Handle the create_antenna_model tool call.
 

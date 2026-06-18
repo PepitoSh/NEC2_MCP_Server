@@ -1,6 +1,6 @@
 # NEC2 MCP Server — Tool Reference
 
-This directory contains documentation for all 11 tools exposed by the NEC2 MCP Server.
+This directory contains documentation for all 12 tools exposed by the NEC2 MCP Server.
 
 ## Tools
 
@@ -11,6 +11,7 @@ This directory contains documentation for all 11 tools exposed by the NEC2 MCP S
 | [create_antenna_model](create_antenna_model.md) | Define antenna geometry with wires, sources, loads, and ground |
 | [load_model](load_model.md) | Load a model from native JSON or NEC2 card deck format |
 | [save_model](save_model.md) | Serialize the current model to JSON or NEC2 format |
+| [reset_model](reset_model.md) | Reset server to empty state, freeing all native resources |
 
 ### Simulation
 
@@ -56,6 +57,7 @@ create_antenna_model  →  run_simulation  →  get_impedance
                                          →  optimize_antenna (iterate)
                      →  plot_geometry (anytime after model creation)
                      →  save_model (anytime after model creation)
+                     →  reset_model (between sessions / pool reclaim)
 ```
 
 ## Response Envelope
@@ -74,7 +76,7 @@ or
 
 | Requires | Tools |
 |----------|-------|
-| Model exists | All except `load_model` |
+| Model exists | All except `load_model`, `reset_model` |
 | Simulation run | `get_impedance`, `get_radiation_pattern`, `plot_impedance`, `optimize_antenna` |
 | Pattern data | `get_beamwidth`, `plot_radiation_pattern` |
 | At least 2 freq points | `plot_impedance` |
