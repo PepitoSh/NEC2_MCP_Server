@@ -438,7 +438,7 @@ def plot_radiation_pattern(
 
 
 @mcp.tool()
-def optimize_antenna(
+async def optimize_antenna(
     parameter: dict,
     target: dict,
     tolerance: Optional[float] = None,
@@ -475,7 +475,7 @@ def optimize_antenna(
         kwargs["tolerance"] = tolerance
     if max_iterations is not None:
         kwargs["max_iterations"] = max_iterations
-    return tools.optimize_antenna(**kwargs)
+    return await tools.optimize_antenna_async(**kwargs)
 
 
 @mcp.tool()

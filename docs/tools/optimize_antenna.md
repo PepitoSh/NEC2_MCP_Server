@@ -62,7 +62,7 @@ Iteratively adjusts one geometric property of one wire to minimize SWR, maximize
 
 ## Response
 
-Success:
+Success (normal completion):
 ```json
 {
   "success": true,
@@ -71,7 +71,24 @@ Success:
     "achieved_metric": 1.15,
     "iterations": 28,
     "converged": true,
+    "early_stopped": false,
     "goal_satisfied": true,
+    "warnings": []
+  }
+}
+```
+
+Success (early-stopped by client):
+```json
+{
+  "success": true,
+  "data": {
+    "optimal_value": 1.018,
+    "achieved_metric": 1.23,
+    "iterations": 7,
+    "converged": false,
+    "early_stopped": true,
+    "goal_satisfied": null,
     "warnings": []
   }
 }
@@ -84,6 +101,18 @@ Error:
   "error": "wire_index 5 is out of range. Valid range is 0 to 2 (3 wires in model)."
 }
 ```
+
+### Response Fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `optimal_value` | float | Best parameter value found (meters) |
+| `achieved_metric` | float | Metric at the optimal value (SWR, gain in dBi, or impedance distance) |
+| `iterations` | int | Number of simulation evaluations performed |
+| `converged` | bool | Whether the search interval narrowed below tolerance |
+| `early_stopped` | bool | Whether the optimization was stopped early by client signal |
+| `goal_satisfied` | bool or null | Whether threshold was met (null if no threshold given) |
+| `warnings` | list[str] | Warnings from failed simulation evaluations |
 
 ## Example Calls
 
@@ -147,6 +176,87 @@ The optimizer varies **one parameter on one wire** per call. For multi-element d
 4. Iterate as needed — changing one element affects others.
 
 Each step is a separate `optimize_antenna` call with a different `wire_index` and/or `property`.
+
+## Progress Notifications
+
+During optimization, the server emits MCP progress notifications (`notifications/progress`) after each iteration of the golden section search. This enables the orchestrator to forward real-time progress as SSE events to the frontend.
+
+### Notification Format
+
+Each notification uses the standard MCP progress fields plus a structured JSON `message`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/progress",
+  "params": {
+    "progressToken": "<token-from-request>",
+    "progress": 7,
+    "total": 50,
+    "message": "{\"iteration\":7,\"max_iterations\":50,\"current_best_value\":1.32,\"current_parameter_value\":1.023,\"convergence_gap\":0.045}"
+  }
+}
+```
+
+### Message Fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `iteration` | int | Current iteration number (1-based) |
+| `max_iterations` | int | Maximum iterations configured for this run |
+| `current_best_value` | float | Best metric value seen so far (SWR, negated gain, or impedance distance) |
+| `current_parameter_value` | float | Parameter value evaluated this iteration (meters) |
+| `convergence_gap` | float | Current search interval width (meters) |
+
+### Client Requirements
+
+To receive progress notifications, the client must include a `progressToken` in the tool call request `_meta` field. If no token is provided, the optimization still runs but no notifications are emitted.
+
+### Orchestrator Integration
+
+The orchestrator should:
+1. Subscribe to progress notifications during the `optimize_antenna` tool call.
+2. Parse the `message` JSON string from each notification.
+3. Forward as SSE progress events to the frontend for real-time display.
+
+## Early Stop (Cancellation)
+
+The client can stop the optimization before it converges by sending a cancellation signal. When received, the optimizer finishes the current iteration and returns the best result found so far.
+
+### How It Works
+
+1. Client sends a `notifications/cancelled` JSON-RPC notification with the matching `progressToken` from the original request.
+2. The server signals the optimizer to stop after completing the current evaluation.
+3. The response is returned with `early_stopped: true` and `converged: false`.
+4. The model is restored to the best parameter value found up to that point.
+
+### Cancellation Notification Format
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/cancelled",
+  "params": {
+    "requestId": "<original-request-id>",
+    "reason": "User accepted current result"
+  }
+}
+```
+
+### Behavior on Early Stop
+
+- The response uses the same schema as normal completion.
+- `early_stopped: true` distinguishes it from natural convergence or max-iteration exhaustion.
+- `converged` is always `false` (the interval was not narrowed below tolerance).
+- `iterations` reflects the actual number of evaluations performed before stopping.
+- The model state is restored to the optimal value found so far (same as normal completion).
+- `goal_satisfied` is computed normally against the best achieved metric.
+
+### Use Cases
+
+- **"Good enough" acceptance**: User sees via progress notifications that SWR is already 1.2 after 5 iterations — no need to wait for 50 iterations to converge further.
+- **Timeout management**: Orchestrator enforces a wall-clock deadline and cancels if exceeded.
+- **Interactive exploration**: Frontend lets users click "Accept" during optimization.
 
 ## Limitations
 

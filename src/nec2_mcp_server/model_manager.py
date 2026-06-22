@@ -1335,7 +1335,7 @@ def _make_impedance_objective(
     return objective
 
 
-def optimize_antenna(validated_input: OptimizeAntennaInput, state: ServerState) -> dict:
+def optimize_antenna(validated_input: OptimizeAntennaInput, state: ServerState, progress_callback=None, cancel_event=None) -> dict:
     """Orchestrate single-parameter antenna optimization.
 
     Validates preconditions, builds the appropriate objective function,
@@ -1345,6 +1345,11 @@ def optimize_antenna(validated_input: OptimizeAntennaInput, state: ServerState) 
     Args:
         validated_input: Validated optimization input parameters.
         state: Server state containing the current antenna model.
+        progress_callback: Optional callback invoked after each iteration
+            with optimization progress data (iteration, max_iterations,
+            current_best_value, current_parameter_value, convergence_gap).
+        cancel_event: Optional threading.Event — when set, stops the optimizer
+            after the current iteration and returns best result with early_stopped=True.
 
     Returns:
         A success_response with optimization results, or error_response on failure.
@@ -1421,6 +1426,8 @@ def optimize_antenna(validated_input: OptimizeAntennaInput, state: ServerState) 
         tolerance=tolerance,
         max_iterations=max_iterations,
         penalty_value=penalty_value,
+        progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )
 
     # Check if all simulations failed (structured check via optimizer tracking)
@@ -1466,6 +1473,7 @@ def optimize_antenna(validated_input: OptimizeAntennaInput, state: ServerState) 
         "achieved_metric": achieved_metric,
         "iterations": result.iterations,
         "converged": result.converged,
+        "early_stopped": result.early_stopped,
         "goal_satisfied": goal_satisfied,
     }
     if result.warnings:
