@@ -156,6 +156,18 @@ def run_simulation(**kwargs) -> dict:
             "No antenna model exists. Call create_antenna_model first."
         )
 
+    # Extract reference_impedance_ohms before frequency validation
+    reference_impedance_ohms = kwargs.pop("reference_impedance_ohms", None)
+    if reference_impedance_ohms is not None:
+        if not isinstance(reference_impedance_ohms, (int, float)):
+            return error_response("reference_impedance_ohms must be a number")
+        if not math.isfinite(reference_impedance_ohms):
+            return error_response("reference_impedance_ohms must be a finite number")
+        if reference_impedance_ohms <= 0:
+            return error_response("reference_impedance_ohms must be positive")
+    else:
+        reference_impedance_ohms = 50.0
+
     try:
         freq_spec = FrequencySpec(**kwargs)
     except ValidationError as e:
@@ -164,7 +176,7 @@ def run_simulation(**kwargs) -> dict:
         return error_response(f"Invalid input: {str(e)}")
 
     try:
-        return model_manager.run_simulation(freq_spec, _state)
+        return model_manager.run_simulation(freq_spec, _state, reference_impedance_ohms=reference_impedance_ohms)
     except Exception as e:
         return error_response(f"NEC2 solver error: {str(e)}")
 
@@ -1178,4 +1190,114 @@ def plot_geometry() -> dict:
     return success_response({
         "content": result.html_content,
         "content_type": result.content_type,
+    })
+
+
+def get_geometry_data() -> dict:
+    """Handle the get_geometry_data tool call.
+
+    Returns structured JSON with wire endpoints, radii, segment counts,
+    source positions, ground info, loads, and bounding box. Designed for
+    lightweight 3D rendering (e.g., Three.js) without the overhead of a
+    full Plotly HTML blob.
+
+    Requires only that a model exists — no simulation needed.
+
+    Returns:
+        A response dict with success/error envelope containing geometry JSON.
+    """
+    # --- Precondition: antenna model must exist ---
+    if not _state.has_model():
+        return error_response(
+            "No antenna model exists. Call create_antenna_model first."
+        )
+
+    model_input = _state.model_input
+    if model_input is None:
+        return error_response(
+            "No antenna model exists. Call create_antenna_model first."
+        )
+
+    # --- Build wire list with classification ---
+    wires_out = []
+    # Collect all source wire indices to identify driven elements
+    driven_wire_indices = set(s.wire_index for s in model_input.sources)
+
+    for i, wire in enumerate(model_input.wires):
+        wire_type = "driven" if i in driven_wire_indices else "parasitic"
+        wires_out.append({
+            "wire_index": i,
+            "start": {"x": wire.x1, "y": wire.y1, "z": wire.z1},
+            "end": {"x": wire.x2, "y": wire.y2, "z": wire.z2},
+            "radius_m": wire.radius,
+            "segments": wire.segments,
+            "wire_type": wire_type,
+        })
+
+    # --- Build source positions ---
+    sources_out = []
+    for source in model_input.sources:
+        wire = model_input.wires[source.wire_index]
+        total_segments = wire.segments
+        # Center of the segment (segments are 1-based)
+        t = (source.segment_index - 0.5) / total_segments
+        x = wire.x1 + t * (wire.x2 - wire.x1)
+        y = wire.y1 + t * (wire.y2 - wire.y1)
+        z = wire.z1 + t * (wire.z2 - wire.z1)
+        sources_out.append({
+            "wire_index": source.wire_index,
+            "segment_index": source.segment_index,
+            "position": {"x": x, "y": y, "z": z},
+            "voltage_real": source.voltage_real,
+            "voltage_imag": source.voltage_imag,
+        })
+
+    # --- Build loads ---
+    loads_out = []
+    if model_input.loads:
+        for load in model_input.loads:
+            wire = model_input.wires[load.wire_index]
+            total_segments = wire.segments
+            t = (load.segment_index - 0.5) / total_segments
+            x = wire.x1 + t * (wire.x2 - wire.x1)
+            y = wire.y1 + t * (wire.y2 - wire.y1)
+            z = wire.z1 + t * (wire.z2 - wire.z1)
+            loads_out.append({
+                "wire_index": load.wire_index,
+                "segment_index": load.segment_index,
+                "position": {"x": x, "y": y, "z": z},
+                "resistance_ohms": load.resistance,
+                "inductance_h": load.inductance,
+                "capacitance_f": load.capacitance,
+            })
+
+    # --- Ground info ---
+    ground_out = None
+    if model_input.ground is not None:
+        ground_out = {"type": model_input.ground.type}
+        if model_input.ground.type == "real":
+            ground_out["conductivity"] = model_input.ground.conductivity
+            ground_out["dielectric_constant"] = model_input.ground.dielectric_constant
+
+    # --- Compute bounding box ---
+    all_x = []
+    all_y = []
+    all_z = []
+    for wire in model_input.wires:
+        all_x.extend([wire.x1, wire.x2])
+        all_y.extend([wire.y1, wire.y2])
+        all_z.extend([wire.z1, wire.z2])
+
+    bounding_box = {
+        "min": {"x": min(all_x), "y": min(all_y), "z": min(all_z)},
+        "max": {"x": max(all_x), "y": max(all_y), "z": max(all_z)},
+    }
+
+    return success_response({
+        "wires": wires_out,
+        "sources": sources_out,
+        "loads": loads_out,
+        "ground": ground_out,
+        "bounding_box": bounding_box,
+        "total_segments": sum(w.segments for w in model_input.wires),
     })

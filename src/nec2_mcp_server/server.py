@@ -205,6 +205,7 @@ def run_simulation(
     single_mhz: Optional[float] = None,
     list_mhz: Optional[List[float]] = None,
     sweep: Optional[dict] = None,
+    reference_impedance_ohms: Optional[float] = None,
 ) -> dict:
     """Run NEC2 simulation at specified frequencies.
 
@@ -215,6 +216,9 @@ def run_simulation(
         single_mhz: A single frequency in MHz (positive).
         list_mhz: A list of frequencies in MHz (1-1000 entries, all positive).
         sweep: A frequency sweep with start_mhz, stop_mhz, step_mhz.
+        reference_impedance_ohms: Reference impedance in ohms for SWR
+                                   calculation in results. Defaults to 50.
+                                   Supports 75 for different coax types.
 
     Returns:
         Response envelope with success/error status and simulation results.
@@ -226,6 +230,8 @@ def run_simulation(
         kwargs["list_mhz"] = list_mhz
     if sweep is not None:
         kwargs["sweep"] = sweep
+    if reference_impedance_ohms is not None:
+        kwargs["reference_impedance_ohms"] = reference_impedance_ohms
     return tools.run_simulation(**kwargs)
 
 
@@ -237,18 +243,25 @@ def get_radiation_pattern(
 ) -> dict:
     """Retrieve far-field radiation pattern from a completed simulation.
 
-    Returns gain values in dBi for the requested angular range, along with
-    maximum gain direction and front-to-back ratio when applicable.
+    Returns structured spherical data with gain in both dBi and linear scale.
+    Each pattern point includes theta (elevation from Z-axis, NEC2 convention),
+    phi (azimuth from X-axis), gain_dbi, and gain_linear (critical for 3D
+    surface radius mapping).
+
+    Also returns pre-computed e_plane_cut and h_plane_cut arrays for 2D polar
+    plots, and a summary object with max gain, direction, F/B ratio,
+    beamwidths, and estimated efficiency.
 
     Args:
         azimuth: Optional angular range for azimuth (start_deg, stop_deg, step_deg).
-                 Defaults to 0-360 degrees, step 5.
+                 Defaults to 0-360 degrees, step 5. Use step 2 for ~16K points.
         elevation: Optional angular range for elevation (start_deg, stop_deg, step_deg).
-                   Defaults to 0-180 degrees, step 5.
+                   Defaults to 0-180 degrees, step 5. Use step 2 for ~16K points.
         frequency_mhz: Optional frequency to select from multi-frequency results.
 
     Returns:
-        Response envelope with radiation pattern data or error.
+        Response envelope with pattern[], e_plane_cut[], h_plane_cut[],
+        and summary object, or error.
     """
     kwargs: dict = {}
     if azimuth is not None:
@@ -490,6 +503,23 @@ def plot_geometry() -> dict:
         Response envelope with self-contained HTML content on success, or error.
     """
     return tools.plot_geometry()
+
+
+@mcp.tool()
+def get_geometry_data() -> dict:
+    """Return structured JSON geometry data for the current antenna model.
+
+    Provides wire endpoints (meters), radius, segment count, wire type
+    (driven/parasitic), source positions, ground info, loads, and bounding
+    box. Designed for lightweight 3D rendering (e.g., Three.js) without the
+    overhead of a full Plotly HTML blob.
+
+    No simulation is required — only a model must exist.
+
+    Returns:
+        Response envelope with structured geometry JSON on success, or error.
+    """
+    return tools.get_geometry_data()
 
 
 # ---------------------------------------------------------------------------

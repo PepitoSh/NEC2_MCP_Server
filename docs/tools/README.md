@@ -1,6 +1,6 @@
 # NEC2 MCP Server — Tool Reference
 
-This directory contains documentation for all 12 tools exposed by the NEC2 MCP Server.
+This directory contains documentation for all 13 tools exposed by the NEC2 MCP Server.
 
 ## Tools
 
@@ -24,8 +24,9 @@ This directory contains documentation for all 12 tools exposed by the NEC2 MCP S
 | Tool | Description |
 |------|-------------|
 | [get_impedance](get_impedance.md) | Retrieve feed-point impedance and SWR data |
-| [get_radiation_pattern](get_radiation_pattern.md) | Compute far-field radiation pattern |
+| [get_radiation_pattern](get_radiation_pattern.md) | Compute far-field radiation pattern with structured spherical data |
 | [get_beamwidth](get_beamwidth.md) | Compute beamwidth from existing pattern data |
+| [get_geometry_data](get_geometry_data.md) | Structured JSON geometry for client-side 3D rendering |
 
 ### Visualization
 
@@ -56,6 +57,7 @@ create_antenna_model  →  run_simulation  →  get_impedance
                                          →  plot_radiation_pattern
                                          →  optimize_antenna (iterate)
                      →  plot_geometry (anytime after model creation)
+                     →  get_geometry_data (anytime after model creation)
                      →  save_model (anytime after model creation)
                      →  reset_model (between sessions / pool reclaim)
 ```
@@ -80,3 +82,4 @@ or
 | Simulation run | `get_impedance`, `get_radiation_pattern`, `plot_impedance`, `optimize_antenna` |
 | Pattern data | `get_beamwidth`, `plot_radiation_pattern` |
 | At least 2 freq points | `plot_impedance` |
+| No simulation needed | `plot_geometry`, `get_geometry_data`, `save_model` |

@@ -187,7 +187,7 @@ def _resolve_frequencies(freq_spec: FrequencySpec) -> List[float]:
     return []
 
 
-def run_simulation(freq_spec: FrequencySpec, state: ServerState) -> dict:
+def run_simulation(freq_spec: FrequencySpec, state: ServerState, reference_impedance_ohms: float = 50.0) -> dict:
     """Execute the NEC2 solver for the given frequency specification.
 
     Solves each frequency individually using fr_card + rp_card pairs to ensure
@@ -197,6 +197,8 @@ def run_simulation(freq_spec: FrequencySpec, state: ServerState) -> dict:
     Args:
         freq_spec: Validated frequency specification.
         state: Server state containing the current antenna model.
+        reference_impedance_ohms: Reference impedance for SWR calculation.
+            Defaults to 50 ohms.
 
     Returns:
         A success_response with simulation summary and impedance data.
@@ -272,11 +274,13 @@ def run_simulation(freq_spec: FrequencySpec, state: ServerState) -> dict:
             "message": "Simulation completed successfully.",
             "frequency_count": n_freq,
             "frequencies_mhz": frequencies,
+            "reference_impedance_ohms": reference_impedance_ohms,
             "impedance": [
                 {
                     "frequency_mhz": pt.frequency_mhz,
                     "resistance_ohms": pt.resistance_ohms,
                     "reactance_ohms": pt.reactance_ohms,
+                    "swr": _calculate_swr(pt.resistance_ohms, pt.reactance_ohms, reference_impedance_ohms),
                 }
                 for pt in impedance_data
             ],
@@ -455,6 +459,10 @@ def get_radiation_pattern(
                     max_az = azimuth
                     max_el = elevation
 
+        # Collect unique theta/phi values for later analysis
+        theta_deg_unique = sorted(set(pt.elevation_deg for pt in points))
+        phi_deg_unique = sorted(set(pt.azimuth_deg for pt in points))
+
         # Compute front-to-back ratio
         # Find gain at (max_az + 180) % 360, same elevation
         front_to_back: Optional[float] = None
@@ -479,17 +487,102 @@ def get_radiation_pattern(
         results.radiation_patterns[selected_freq] = pattern_data
         results.has_radiation_pattern = True
 
+        # --- Build enhanced response with gain_linear, plane cuts, summary ---
+
+        # Build pattern array with gain_linear
+        pattern_list = []
+        for pt in points:
+            gain_linear = 10.0 ** (pt.gain_dbi / 10.0)
+            pattern_list.append({
+                "theta_deg": pt.elevation_deg,
+                "phi_deg": pt.azimuth_deg,
+                "gain_dbi": pt.gain_dbi,
+                "gain_linear": gain_linear,
+            })
+
+        # Pre-compute E-plane cut (elevation sweep at azimuth of max gain)
+        e_plane_cut = []
+        for pt in points:
+            if abs(pt.azimuth_deg - max_az) < 1e-6:
+                e_plane_cut.append({
+                    "theta_deg": pt.elevation_deg,
+                    "gain_dbi": pt.gain_dbi,
+                    "gain_linear": 10.0 ** (pt.gain_dbi / 10.0),
+                })
+        e_plane_cut.sort(key=lambda p: p["theta_deg"])
+
+        # Pre-compute H-plane cut (azimuth sweep at elevation of max gain)
+        h_plane_cut = []
+        for pt in points:
+            if abs(pt.elevation_deg - max_el) < 1e-6:
+                h_plane_cut.append({
+                    "phi_deg": pt.azimuth_deg,
+                    "gain_dbi": pt.gain_dbi,
+                    "gain_linear": 10.0 ** (pt.gain_dbi / 10.0),
+                })
+        h_plane_cut.sort(key=lambda p: p["phi_deg"])
+
+        # Compute beamwidths from plane cuts
+        e_beamwidth = _compute_beamwidth_from_cut(
+            [p["theta_deg"] for p in e_plane_cut],
+            [p["gain_dbi"] for p in e_plane_cut],
+        ) if len(e_plane_cut) >= 3 else None
+
+        h_beamwidth = _compute_beamwidth_from_cut(
+            [p["phi_deg"] for p in h_plane_cut],
+            [p["gain_dbi"] for p in h_plane_cut],
+        ) if len(h_plane_cut) >= 3 else None
+
+        # Calculate radiation efficiency estimate (ratio of gain to directivity)
+        # For NEC2, total gain already includes efficiency
+        # We approximate efficiency from the pattern integral if we have full sphere
+        efficiency = None
+        if len(theta_deg_unique) >= 3 and len(phi_deg_unique) >= 3:
+            # Numerical integration of pattern over sphere for directivity estimate
+            try:
+                total_power = 0.0
+                for theta_idx in range(n_theta):
+                    theta_rad = math.radians(el_start + theta_idx * el_step)
+                    sin_theta = math.sin(theta_rad)
+                    for phi_idx in range(n_phi):
+                        flat_idx = theta_idx * n_phi + phi_idx
+                        if flat_idx < len(gains_db):
+                            g_linear = 10.0 ** (float(gains_db[flat_idx]) / 10.0)
+                            total_power += g_linear * sin_theta * math.radians(el_step) * math.radians(az_step)
+                if total_power > 0:
+                    directivity_linear = 4.0 * math.pi * (10.0 ** (max_gain / 10.0)) / total_power
+                    # Efficiency = gain / directivity
+                    if directivity_linear > 0:
+                        efficiency = (10.0 ** (max_gain / 10.0)) / directivity_linear
+                        efficiency = min(max(efficiency, 0.0), 1.0)
+            except (OverflowError, ZeroDivisionError):
+                pass
+
+        # Build summary object
+        summary: dict = {
+            "max_gain_dbi": max_gain,
+            "max_gain_direction": {
+                "theta_deg": max_el,
+                "phi_deg": max_az,
+            },
+        }
+        if front_to_back is not None:
+            summary["front_to_back_ratio_db"] = front_to_back
+        if e_beamwidth is not None:
+            summary["e_plane_beamwidth_deg"] = e_beamwidth
+        if h_beamwidth is not None:
+            summary["h_plane_beamwidth_deg"] = h_beamwidth
+        if efficiency is not None:
+            summary["estimated_efficiency"] = round(efficiency, 4)
+
         # Build response
         response_data: dict = {
             "frequency_mhz": selected_freq,
-            "pattern": [
-                {
-                    "azimuth_deg": pt.azimuth_deg,
-                    "elevation_deg": pt.elevation_deg,
-                    "gain_dbi": pt.gain_dbi,
-                }
-                for pt in points
-            ],
+            "pattern": pattern_list,
+            "e_plane_cut": e_plane_cut,
+            "h_plane_cut": h_plane_cut,
+            "summary": summary,
+            # Backward-compatible fields
             "max_gain": {
                 "gain_dbi": max_gain,
                 "azimuth_deg": max_az,
@@ -795,6 +888,55 @@ def _simulate_single_frequency(
         return (r, x)
     except Exception:
         return (None, None)
+
+
+def _compute_beamwidth_from_cut(
+    angles_deg: List[float], gains_dbi: List[float], threshold_db: float = 3.0
+) -> Optional[float]:
+    """Compute -3dB (or custom threshold) beamwidth from a plane cut.
+
+    Finds the angular width where gain is within threshold_db of peak.
+    Returns None if the cut has insufficient data or the beam is not resolved.
+
+    Args:
+        angles_deg: Sorted list of angles in degrees.
+        gains_dbi: Corresponding gain values in dBi.
+        threshold_db: Gain drop in dB from peak to define beam edges.
+
+    Returns:
+        Beamwidth in degrees, or None if not computable.
+    """
+    if len(angles_deg) < 3 or len(gains_dbi) < 3:
+        return None
+
+    peak_gain = max(gains_dbi)
+    cutoff = peak_gain - threshold_db
+
+    # Find contiguous region above cutoff containing the peak
+    peak_idx = gains_dbi.index(peak_gain)
+
+    # Search left from peak
+    left_angle = angles_deg[0]
+    for i in range(peak_idx, 0, -1):
+        if gains_dbi[i - 1] < cutoff <= gains_dbi[i]:
+            # Linear interpolation
+            frac = (cutoff - gains_dbi[i - 1]) / (gains_dbi[i] - gains_dbi[i - 1])
+            left_angle = angles_deg[i - 1] + frac * (angles_deg[i] - angles_deg[i - 1])
+            break
+
+    # Search right from peak
+    right_angle = angles_deg[-1]
+    for i in range(peak_idx, len(gains_dbi) - 1):
+        if gains_dbi[i + 1] < cutoff <= gains_dbi[i]:
+            # Linear interpolation
+            frac = (cutoff - gains_dbi[i + 1]) / (gains_dbi[i] - gains_dbi[i + 1])
+            right_angle = angles_deg[i + 1] - frac * (angles_deg[i + 1] - angles_deg[i])
+            break
+
+    beamwidth = right_angle - left_angle
+    if beamwidth <= 0:
+        return None
+    return round(beamwidth, 2)
 
 
 def _compute_bandwidth(

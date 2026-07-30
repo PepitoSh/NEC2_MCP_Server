@@ -58,3 +58,4 @@ Error:
 - Does not show radiation patterns or field intensity — only physical geometry.
 - Only visualizes the current model; cannot compare multiple designs side-by-side.
 - Not affected by simulation state — purely geometric visualization.
+- For lightweight structured data (e.g., Three.js rendering), use [`get_geometry_data`](get_geometry_data.md) instead.

@@ -474,22 +474,22 @@ class Simulator:
         data = response["data"]
         points = [
             PatternPoint(
-                azimuth_deg=pt["azimuth_deg"],
-                elevation_deg=pt["elevation_deg"],
+                azimuth_deg=pt["phi_deg"],
+                elevation_deg=pt["theta_deg"],
                 gain_dbi=pt["gain_dbi"],
             )
             for pt in data["pattern"]
         ]
 
-        max_gain = data["max_gain"]
+        summary = data["summary"]
 
         return PatternResult(
             frequency_mhz=data["frequency_mhz"],
             points=points,
-            max_gain_dbi=max_gain["gain_dbi"],
-            max_gain_azimuth_deg=max_gain["azimuth_deg"],
-            max_gain_elevation_deg=max_gain["elevation_deg"],
-            front_to_back_ratio_db=data.get("front_to_back_ratio_db"),
+            max_gain_dbi=summary["max_gain_dbi"],
+            max_gain_azimuth_deg=summary["max_gain_direction"]["phi_deg"],
+            max_gain_elevation_deg=summary["max_gain_direction"]["theta_deg"],
+            front_to_back_ratio_db=summary.get("front_to_back_ratio_db"),
         )
 
     def get_beamwidth(

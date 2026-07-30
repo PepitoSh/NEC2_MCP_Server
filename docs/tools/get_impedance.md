@@ -10,7 +10,9 @@ Returns complex impedance (R + jX), SWR relative to a reference impedance, minim
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `reference_impedance` | float | No | 50.0 | Reference impedance in ohms for SWR calculation. Must be positive and finite. |
+| `reference_impedance` | float | No | 50.0 | Reference impedance in ohms for SWR calculation. Must be positive and finite. Supports 75 for different coax types. |
+
+> **Note:** `run_simulation` also accepts a `reference_impedance_ohms` parameter that includes SWR in simulation results directly. Use `get_impedance` when you need to recalculate SWR against a different reference impedance without re-running the simulation.
 
 ## Preconditions
 
